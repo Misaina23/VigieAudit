@@ -8,7 +8,8 @@ import {
   ScrollText,
   X,
 } from 'lucide-react';
-import type { AuditMission, UserProfile, UserSession } from './types/audit';
+import type { AuditMission, UserProfile, UserSession } from '../shared/types/audit';
+import { apiFetch } from './lib/api';
 import { MissionsDashboard } from './components/MissionsDashboard';
 import { MissionCreationView } from './components/MissionCreationView';
 import { MissionWorkspace } from './components/MissionWorkspace';
@@ -28,7 +29,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const openSessionForProfile = useCallback(async (userId?: string) => {
-    const res = await fetch('/api/auth/session', {
+    const res = await apiFetch('/api/auth/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId }),
@@ -41,7 +42,7 @@ export default function App() {
   const fetchMissions = useCallback(async (token: string) => {
     setLoadingMissions(true);
     try {
-      const res = await fetch('/api/missions', {
+      const res = await apiFetch('/api/missions', {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = (await res.json()) as { missions?: AuditMission[] };
@@ -55,7 +56,7 @@ export default function App() {
     let active = true;
     (async () => {
       try {
-        const pRes = await fetch('/api/auth/profiles');
+        const pRes = await apiFetch('/api/auth/profiles');
         const pData = (await pRes.json()) as { profiles?: UserProfile[] };
         if (active && pData.profiles) {
           setProfiles(pData.profiles);

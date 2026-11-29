@@ -4,7 +4,7 @@ import type {
   PassiveReconResult,
   RawScanFinding,
   SecurityHeaderAssessment,
-} from '../src/types/audit.ts';
+} from '../shared/types/audit.ts';
 import { validateTargetScope } from './scopeValidator.ts';
 
 const SECURITY_HEADERS_TO_CHECK = [

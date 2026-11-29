@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import type { AuditMission } from '../types/audit';
+import type { AuditMission } from '../../shared/types/audit';
 
 function escapeHtml(value: string): string {
   return value

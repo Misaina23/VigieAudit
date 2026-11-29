@@ -7,7 +7,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import type { AuditFindingSeverity, MissionStatus } from '../types/audit';
+import type { AuditFindingSeverity, MissionStatus } from '../../shared/types/audit';
 
 export function MissionStatusText({ status }: { status: MissionStatus }) {
   switch (status) {

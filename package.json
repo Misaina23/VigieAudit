@@ -4,10 +4,12 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev:api": "tsx back/index.ts",
+    "start": "tsx back/index.ts",
     "build": "vite build",
     "preview": "vite preview",
+    "test": "tsx --test back/*.test.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

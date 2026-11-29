@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { AuditLogEntry, UserProfile } from '../shared/types/audit.ts';
+import {
+  computeAuditHash,
+  encryptProof,
+  signSessionToken,
+  verifyAuditChain,
+  verifySessionToken,
+} from './crypto.ts';
+
+test('encryptProof does not expose plaintext and produces stable length metadata', () => {
+  const plaintext = 'Autorisation réelle fournie par le propriétaire.';
+  const encrypted = encryptProof(plaintext);
+
+  assert.equal(encrypted.encryptedBlob.includes(plaintext), false);
+  assert.equal(encrypted.fingerprint.startsWith('SHA256:'), true);
+  assert.equal(encrypted.maskedPreview.includes(plaintext), false);
+});
+
+test('session tokens round-trip through HMAC verification', () => {
+  const user: UserProfile = {
+    id: 'usr-real-test',
+    name: 'Utilisateur réel',
+    email: 'real@example.invalid',
+    role: 'consultant',
+    organization: 'Test local',
+  };
+  const token = signSessionToken(user);
+  const verified = verifySessionToken(token);
+
+  assert.deepEqual(verified, user);
+  assert.equal(verifySessionToken(`${token}-tampered`), null);
+});
+
+test('audit hash chain detects modification', () => {
+  const genesis = 'GENESIS_00000000000000000000000000000000';
+  const base = {
+    seq: 1,
+    id: 'LOG-REAL-TEST',
+    timestamp: '2026-11-29T10:00:00.000Z',
+    actorName: 'Utilisateur réel',
+    actorRole: 'consultant' as const,
+    action: 'RAW_RESULTS_IMPORTED',
+    missionId: 'msn-real-test',
+    target: 'https://approved.example.org',
+    authorizationRef: 'AUT-REAL-TEST',
+    details: 'Résultat réel importé depuis un scanner.',
+  };
+  const hash = computeAuditHash(genesis, base);
+  const entry: AuditLogEntry = { ...base, prevHash: genesis, hash };
+
+  assert.equal(verifyAuditChain([entry]).valid, true);
+  entry.details = 'Contenu altéré';
+  assert.equal(verifyAuditChain([entry]).valid, false);
+});

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowRight, Plus, Search, Shield } from 'lucide-react';
-import type { AuditMission, MissionStatus, UserRole } from '../types/audit';
+import type { AuditMission, MissionStatus, UserRole } from '../../shared/types/audit';
 import { MissionStatusText } from './StatusIndicator';
 
 interface MissionsDashboardProps {

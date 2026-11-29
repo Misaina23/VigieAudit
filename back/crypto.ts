@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AuditChainVerification, AuditLogEntry, UserProfile } from '../src/types/audit.ts';
+import type { AuditChainVerification, AuditLogEntry, UserProfile } from '../shared/types/audit.ts';
 
 const SESSION_SECRET =
   process.env.AUDIT_SESSION_SECRET && process.env.AUDIT_SESSION_SECRET.length >= 16

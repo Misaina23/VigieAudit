@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { RawScanFinding, ScanProfileDefinition, ScanProfileId } from '../src/types/audit.ts';
+import type { RawScanFinding, ScanProfileDefinition, ScanProfileId } from '../shared/types/audit.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -181,49 +181,5 @@ export function parseRawToolOutput(
 
   throw new Error(
     'Format non reconnu. Formats supportés : JSON OWASP ZAP, JSON Nikto, JSON testssl.sh, XML Nmap ou tableau JSON normalisé.',
-  );
-}
-
-export function buildReferenceEvaluationDataset(hostname: string): string {
-  return JSON.stringify(
-    {
-      site: [
-        {
-          '@name': `https://${hostname}`,
-          alerts: [
-            {
-              name: 'En-tête Content-Security-Policy (CSP) absent ou incomplet',
-              riskdesc: 'Medium (Medium)',
-              cweid: '693',
-              desc: `Aucune directive Content-Security-Policy restrictive n'a été détectée sur https://${hostname}/.`,
-              instances: [{ uri: `https://${hostname}/` }],
-            },
-            {
-              name: 'Cookie de session sans attribut SameSite=Strict ou Lax',
-              riskdesc: 'Medium (Medium)',
-              cweid: '1275',
-              desc: 'Un cookie applicatif est émis sans attribut SameSite explicite.',
-              instances: [{ uri: `https://${hostname}/auth/login` }],
-            },
-            {
-              name: 'Paramètre de tri reflété sans encodage contextuel vérifié (faux positif potentiel)',
-              riskdesc: 'Low (Low)',
-              cweid: '79',
-              desc: 'Le paramètre ?sort=asc apparaît dans un attribut JSON échappé ; vérification manuelle recommandée.',
-              instances: [{ uri: `https://${hostname}/catalogue?sort=asc` }],
-            },
-            {
-              name: 'Exposition du répertoire /server-status ou métadonnées techniques',
-              riskdesc: 'High (High)',
-              cweid: '200',
-              desc: 'Des informations détaillées sur les workers et versions de modules sont accessibles.',
-              instances: [{ uri: `https://${hostname}/server-status` }],
-            },
-          ],
-        },
-      ],
-    },
-    null,
-    2,
   );
 }

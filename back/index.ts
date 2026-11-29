@@ -1,10 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
-import path from 'node:path';
-import fs from 'node:fs';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import { createServer as createViteServer } from 'vite';
 import type {
   AuditMission,
   AuthorizationRigor,
@@ -13,21 +10,20 @@ import type {
   ScanProfileId,
   UserProfile,
   UserRole,
-} from './src/types/audit.ts';
+} from '../shared/types/audit.ts';
 import {
   encryptProof,
   signSessionToken,
   verifySessionToken,
-} from './server/crypto.ts';
-import { validateTargetScope } from './server/scopeValidator.ts';
-import { runPassiveRecon } from './server/passiveRecon.ts';
+} from './crypto.ts';
+import { validateTargetScope } from './scopeValidator.ts';
+import { runPassiveRecon } from './passiveRecon.ts';
 import {
   SCAN_PROFILES,
-  buildReferenceEvaluationDataset,
   checkLocalScannerBinaries,
   parseRawToolOutput,
-} from './server/reportParser.ts';
-import { interpretAuditFindingsWithAi } from './server/aiInterpreter.ts';
+} from './reportParser.ts';
+import { interpretAuditFindingsWithAi } from './aiInterpreter.ts';
 import {
   WORKSPACE_USERS,
   appendAuditLog,
@@ -37,7 +33,7 @@ import {
   listMissions,
   updateMissionRecord,
   verifyLedgerIntegrity,
-} from './server/store.ts';
+} from './store.ts';
 
 interface AuthenticatedRequest extends Request {
   user?: UserProfile;
@@ -75,6 +71,30 @@ function requireRole(allowedRoles: UserRole[]) {
 
 async function startServer() {
   const app = express();
+
+  const allowedOrigins = new Set(
+    (process.env.CORS_ORIGINS ?? '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  );
+
+  app.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Vary', 'Origin');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(!origin || allowedOrigins.has(origin) ? 204 : 403);
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '2mb' }));
 
   // 1. Auth & Workspace Roles
@@ -454,7 +474,7 @@ async function startServer() {
           if (profileId !== 'passive_deep') {
             if (!toolAvailability.nmap && !toolAvailability.owaspZap && !toolAvailability.nikto) {
               activeNotes.push(
-                'Environnement sandbox léger : les binaires externes (Nmap, OWASP ZAP, Nikto, testssl.sh) ne sont pas installés dans ce conteneur applicatif. Les contrôles passifs en direct ont été exécutés ; importez vos sorties JSON/XML de scanners ou chargez le jeu de référence pour l’analyse IA.',
+                'Environnement sandbox léger : les binaires externes (Nmap, OWASP ZAP, Nikto, testssl.sh) ne sont pas installés dans ce conteneur applicatif. Les contrôles passifs en direct ont été exécutés ; importez uniquement des sorties JSON/XML réelles de vos scanners.',
               );
             } else {
               activeNotes.push(
@@ -564,15 +584,11 @@ async function startServer() {
       }
 
       try {
-        const { rawContent, sourceTool, useReferenceSample } = req.body as {
+        const { rawContent, sourceTool } = req.body as {
           rawContent?: string;
           sourceTool?: RawScanFinding['sourceTool'];
-          useReferenceSample?: boolean;
         };
-
-        const contentToParse = useReferenceSample
-          ? buildReferenceEvaluationDataset(mission.targetHostname)
-          : (rawContent ?? '');
+        const contentToParse = rawContent ?? '';
 
         const parsedFindings = parseRawToolOutput(contentToParse, sourceTool);
         const existingPassive = mission.rawImportedFindings.filter(
@@ -586,7 +602,7 @@ async function startServer() {
         appendAuditLog({
           actorName: actor.name,
           actorRole: actor.role,
-          action: useReferenceSample ? 'REFERENCE_DATASET_LOADED' : 'RAW_RESULTS_IMPORTED',
+          action: 'RAW_RESULTS_IMPORTED',
           missionId: mission.id,
           target: mission.targetUrl,
           authorizationRef: mission.authorizationRef,
@@ -671,26 +687,10 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Vite integration in development / static serving in production
-  const isProd = process.env.NODE_ENV === 'production';
-  const distDir = path.resolve(process.cwd(), 'dist');
-
-  if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
-
-  const PORT = 3000;
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VigieAudit server running on http://0.0.0.0:${PORT}`);
+  const port = Number(process.env.API_PORT) || 3000;
+  const host = process.env.API_HOST || '127.0.0.1';
+  app.listen(port, host, () => {
+    console.log(`VigieAudit API running on http://${host}:${port}`);
   });
 }
 

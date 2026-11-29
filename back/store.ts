@@ -7,7 +7,7 @@ import type {
   AuditMission,
   UserProfile,
   UserRole,
-} from '../src/types/audit.ts';
+} from '../shared/types/audit.ts';
 import { computeAuditHash, verifyAuditChain } from './crypto.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.audit-data');
@@ -65,13 +65,6 @@ function loadStore(): PersistedStore {
     encryptedProofVault: {},
     auditLogs: [],
   };
-  appendLogToState(initial, {
-    actorName: 'Système VigieAudit',
-    actorRole: 'admin',
-    action: 'LEDGER_INITIALIZED',
-    target: 'audit-ledger',
-    details: 'Initialisation du journal d’audit immuable à chaînage SHA-256 (append-only).',
-  });
   saveStore(initial);
   return initial;
 }

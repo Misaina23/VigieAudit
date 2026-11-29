@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { ArrowLeft, FileText, Lock, ShieldCheck, Upload } from 'lucide-react';
-import type { AuditMission, AuthorizationRigor } from '../types/audit';
+import type { AuditMission, AuthorizationRigor } from '../../shared/types/audit';
+import { apiFetch } from '../lib/api';
 
 interface MissionCreationViewProps {
   token: string;
@@ -44,19 +45,6 @@ export function MissionCreationView({
     }
   };
 
-  const prefillPublicTestModel = () => {
-    setClientName('Domaine de démonstration IANA');
-    setTargetUrl('https://example.com');
-    setAuthorizedDomainsText('example.com, *.example.com');
-    setExclusionsText('/admin, /private');
-    setAuthorizationRigor('honor_attestation');
-    setAuthorizationRef('TEST-PUBLIC-2026-001');
-    setProofText(
-      'Attestation pour test de reconnaissance strictement passive (DNS, TLS, en-têtes HTTP) sur le domaine public réservé example.com.',
-    );
-    setErrorMsg(null);
-  };
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -72,7 +60,7 @@ export function MissionCreationView({
       .filter(Boolean);
 
     try {
-      const res = await fetch('/api/missions', {
+      const res = await apiFetch('/api/missions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -122,13 +110,6 @@ export function MissionCreationView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={prefillPublicTestModel}
-          className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Pré-remplir essai (example.com)
-        </button>
       </div>
 
       {errorMsg && (

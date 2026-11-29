@@ -21,12 +21,13 @@ import type {
   ScanProfileDefinition,
   ScanProfileId,
   UserRole,
-} from '../types/audit';
+} from '../../shared/types/audit';
 import {
   exportMissionJsonArchive,
   exportMissionPdf,
   exportMissionWordDoc,
 } from '../utils/reportGenerator';
+import { apiFetch } from '../lib/api';
 import { MissionStatusText, SeverityText } from './StatusIndicator';
 
 interface MissionWorkspaceProps {
@@ -68,7 +69,7 @@ export function MissionWorkspace({
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/scan-profiles', {
+    apiFetch('/api/scan-profiles', {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((r) => r.json())
@@ -90,7 +91,7 @@ export function MissionWorkspace({
     if (!runningScan) return;
     const timer = setInterval(async () => {
       try {
-        const res = await fetch(`/api/missions/${mission.id}`, {
+        const res = await apiFetch(`/api/missions/${mission.id}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const data = (await res.json()) as { mission?: AuditMission };
@@ -116,7 +117,7 @@ export function MissionWorkspace({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await fetch(`/api/missions/${mission.id}/passive-recon`, {
+      const res = await apiFetch(`/api/missions/${mission.id}/passive-recon`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -140,7 +141,7 @@ export function MissionWorkspace({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await fetch(`/api/missions/${mission.id}/scans`, {
+      const res = await apiFetch(`/api/missions/${mission.id}/scans`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -174,7 +175,7 @@ export function MissionWorkspace({
     setBusyAction('kill');
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/missions/${mission.id}/scans/${scanId}/kill`, {
+      const res = await apiFetch(`/api/missions/${mission.id}/scans/${scanId}/kill`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -199,12 +200,12 @@ export function MissionWorkspace({
     setRawImportText(text);
   };
 
-  const importRawResults = async (useReferenceSample: boolean) => {
+  const importRawResults = async () => {
     setBusyAction('import');
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await fetch(`/api/missions/${mission.id}/import-raw`, {
+      const res = await apiFetch(`/api/missions/${mission.id}/import-raw`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -213,7 +214,6 @@ export function MissionWorkspace({
         body: JSON.stringify({
           rawContent: rawImportText,
           sourceTool: rawToolType,
-          useReferenceSample,
         }),
       });
       const data = (await res.json()) as {
@@ -241,7 +241,7 @@ export function MissionWorkspace({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await fetch(`/api/missions/${mission.id}/ai-interpret`, {
+      const res = await apiFetch(`/api/missions/${mission.id}/ai-interpret`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -265,7 +265,7 @@ export function MissionWorkspace({
     if (format === 'json') exportMissionJsonArchive(mission);
 
     try {
-      await fetch(`/api/missions/${mission.id}/report-exported`, {
+      await apiFetch(`/api/missions/${mission.id}/report-exported`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -689,14 +689,6 @@ export function MissionWorkspace({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={busyAction === 'import'}
-                  onClick={() => void importRawResults(true)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Charger un jeu de référence OWASP ZAP
-                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -731,7 +723,7 @@ export function MissionWorkspace({
                 <button
                   type="button"
                   disabled={!rawImportText.trim() || busyAction === 'import'}
-                  onClick={() => void importRawResults(false)}
+                  onClick={() => void importRawResults()}
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                 >
                   <FileCode2 className="w-3.5 h-3.5" />

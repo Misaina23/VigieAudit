@@ -3,7 +3,7 @@ import type {
   AiInterpretation,
   AuditMission,
   RawScanFinding,
-} from '../src/types/audit.ts';
+} from '../shared/types/audit.ts';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;

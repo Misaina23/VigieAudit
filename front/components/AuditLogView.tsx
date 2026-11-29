@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw, ShieldAlert } from 'lucide-react';
-import type { AuditChainVerification, AuditLogEntry } from '../types/audit';
+import type { AuditChainVerification, AuditLogEntry } from '../../shared/types/audit';
+import { apiFetch } from '../lib/api';
 
 interface AuditLogViewProps {
   token: string;
@@ -16,7 +17,7 @@ export function AuditLogView({ token }: AuditLogViewProps) {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/audit-logs', {
+      const res = await apiFetch('/api/audit-logs', {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = (await res.json()) as {
