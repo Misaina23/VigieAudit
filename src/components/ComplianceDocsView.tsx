@@ -1,0 +1,105 @@
+import { Ban, CheckSquare, Lock, Scale, ShieldCheck } from 'lucide-react';
+
+export function ComplianceDocsView() {
+  return (
+    <div className="max-w-4xl space-y-8">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          Architecture, sécurité et conformité légale
+        </h1>
+        <p className="mt-1.5 text-sm text-slate-600 max-w-2xl">
+          Principes directeurs d’exploitation de l’assistant d’audit : orchestration défensive encadrée, séparation des rôles et validation juridique préalable.
+        </p>
+      </div>
+
+      {/* Architectural Guarantees */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex items-center gap-2.5">
+          <ShieldCheck className="w-5 h-5 text-sky-700" />
+          <h2 className="text-base font-semibold text-slate-900">
+            Garanties techniques d’architecture
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm text-slate-700">
+          <div className="space-y-1.5">
+            <div className="font-medium text-slate-900">Orchestrateur sans commande arbitraire</div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Le backend n’accepte jamais de ligne de commande saisie par l’utilisateur : seuls des profils prédéfinis et validés côté serveur sont exécutés dans des sandboxes isolées détruites après usage.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="font-medium text-slate-900">Protection SSRF et blocage hors portée</div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Toute URL cible est résolue puis confrontée à la portée déclarée, aux exclusions et aux plages privées/locales avant toute requête réseau ou orchestration.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="font-medium text-slate-900">Chiffrement des preuves au repos</div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Les lettres de mission, emails de consentement et attestations sont chiffrés via AES-256-GCM côté serveur ; seule leur empreinte SHA-256 apparaît dans les vues de suivi.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <div className="font-medium text-slate-900">Journal d’audit immuable (append-only)</div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Chaque autorisation, scan confirmé, arrêt d’urgence ou export est chaîné cryptographiquement par empreinte SHA-256 vérifiable à tout moment.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Prohibitions (Section 6) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <Ban className="w-5 h-5 text-red-700" />
+          <h2 className="text-base font-semibold text-slate-900">
+            Limites strictes de l’agent
+          </h2>
+        </div>
+
+        <ul className="space-y-2.5 text-sm text-slate-700">
+          <li className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+            <span>Ne jamais générer ni exécuter de code d’exploitation personnalisé (payloads offensifs ou scripts d’intrusion).</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+            <span>Ne jamais lancer de scan actif sans autorisation vérifiée et confirmation explicite horodatée (« CONFIRMER »).</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+            <span>Ne jamais permettre de cibler un domaine ou chemin situé hors de la portée déclarée ou dans les exclusions.</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+            <span>Ne jamais stocker d’identifiants ni de preuves d’autorisation en clair.</span>
+          </li>
+        </ul>
+      </div>
+
+      {/* Legal Notice (Section 8) */}
+      <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-6 space-y-3">
+        <div className="flex items-center gap-2.5">
+          <Scale className="w-5 h-5 text-amber-700" />
+          <h2 className="text-base font-semibold text-amber-950">
+            Validation juridique préalable avant mise en production
+          </h2>
+        </div>
+        <p className="text-sm text-amber-900 leading-relaxed">
+          Avant tout déploiement réel de cet outil, le processus d’autorisation, les clauses de limitation de responsabilité et les formulaires de consentement doivent être relus et validés par un juriste afin d’assurer leur pleine conformité avec la législation malgache applicable à la cybersécurité et à la protection des données personnelles.
+        </p>
+        <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-amber-900">
+          <div className="inline-flex items-center gap-2">
+            <CheckSquare className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>Mandat écrit et signé du propriétaire de la cible</span>
+          </div>
+          <div className="inline-flex items-center gap-2">
+            <CheckSquare className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>Archivage chiffré et durée de rétention encadrée</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

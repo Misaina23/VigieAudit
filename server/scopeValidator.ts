@@ -1,0 +1,168 @@
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import type { ScopeValidationResult } from '../src/types/audit.ts';
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((p) => Number.parseInt(p, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local / metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast/reserved
+  return false;
+}
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.toLowerCase().trim();
+  if (net.isIPv4(normalized)) {
+    return isPrivateOrReservedIpv4(normalized);
+  }
+  if (net.isIPv6(normalized)) {
+    if (normalized === '::1' || normalized === '::') return true;
+    if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
+      return true;
+    }
+    if (normalized.startsWith('::ffff:')) {
+      const mapped = normalized.slice(7);
+      if (net.isIPv4(mapped)) return isPrivateOrReservedIpv4(mapped);
+    }
+    return false;
+  }
+  return true;
+}
+
+function domainMatchesRule(hostname: string, rawRule: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  const rule = rawRule.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+  if (!rule) return false;
+  if (rule.startsWith('*.')) {
+    const base = rule.slice(2);
+    return host === base || host.endsWith(`.${base}`);
+  }
+  return host === rule || host.endsWith(`.${rule}`);
+}
+
+function targetHitsExclusion(parsedUrl: URL, rawExclusion: string): boolean {
+  const excl = rawExclusion.trim().toLowerCase();
+  if (!excl) return false;
+  const host = parsedUrl.hostname.toLowerCase();
+  const full = `${host}${parsedUrl.pathname.toLowerCase()}`;
+
+  if (excl.startsWith('/')) {
+    return parsedUrl.pathname.toLowerCase().startsWith(excl);
+  }
+  if (excl.includes('/')) {
+    const cleaned = excl.replace(/^https?:\/\//, '');
+    return full.startsWith(cleaned);
+  }
+  return domainMatchesRule(host, excl);
+}
+
+export async function validateTargetScope(
+  targetUrl: string,
+  authorizedDomains: string[],
+  exclusions: string[],
+): Promise<ScopeValidationResult> {
+  const checkedAt = new Date().toISOString();
+  let parsed: URL;
+  try {
+    parsed = new URL(targetUrl.trim());
+  } catch {
+    return {
+      valid: false,
+      reason: 'URL cible invalide. Format attendu : https://domaine.tld',
+      resolvedIps: [],
+      checkedAt,
+    };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      valid: false,
+      reason: `Protocole non autorisé (${parsed.protocol}). Seuls HTTP et HTTPS sont acceptés.`,
+      resolvedIps: [],
+      checkedAt,
+    };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
+    return {
+      valid: false,
+      reason: `Hôte interne ou boucle locale bloqué par la politique de sécurité (${hostname}).`,
+      resolvedIps: [],
+      checkedAt,
+    };
+  }
+
+  if (net.isIP(hostname) && isPrivateOrReservedIp(hostname)) {
+    return {
+      valid: false,
+      reason: `Adresse IP privée ou réservée bloquée (${hostname}).`,
+      resolvedIps: [hostname],
+      checkedAt,
+    };
+  }
+
+  for (const excl of exclusions) {
+    if (targetHitsExclusion(parsed, excl)) {
+      return {
+        valid: false,
+        reason: `La cible correspond à une exclusion explicite déclarée (${excl}).`,
+        resolvedIps: [],
+        checkedAt,
+      };
+    }
+  }
+
+  const matchedRule = authorizedDomains.find((rule) => domainMatchesRule(hostname, rule));
+  if (!matchedRule) {
+    return {
+      valid: false,
+      reason: `Blocage strict : le domaine "${hostname}" ne correspond à aucun domaine autorisé dans la portée déclarée.`,
+      resolvedIps: [],
+      checkedAt,
+    };
+  }
+
+  // DNS resolution check (also prevents SSRF to internal networks)
+  const resolvedIps: string[] = [];
+  if (net.isIP(hostname)) {
+    resolvedIps.push(hostname);
+  } else {
+    try {
+      const v4 = await dns.resolve4(hostname).catch(() => [] as string[]);
+      const v6 = await dns.resolve6(hostname).catch(() => [] as string[]);
+      resolvedIps.push(...v4, ...v6);
+    } catch {
+      // Non-fatal if offline or unresolved, handled below
+    }
+  }
+
+  for (const ip of resolvedIps) {
+    if (isPrivateOrReservedIp(ip)) {
+      return {
+        valid: false,
+        reason: `Blocage SSRF : le domaine résout vers une adresse IP privée ou réservée (${ip}).`,
+        resolvedIps,
+        checkedAt,
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    matchedRule,
+    reason:
+      resolvedIps.length > 0
+        ? `Domaine "${hostname}" vérifié dans la portée (${matchedRule}) · IP publique résolue (${resolvedIps[0]}).`
+        : `Domaine "${hostname}" conforme à la règle de portée "${matchedRule}" (vérification syntaxique et exclusions OK).`,
+    resolvedIps,
+    checkedAt,
+  };
+}

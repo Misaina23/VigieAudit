@@ -1,0 +1,6 @@
+{
+  "name": "VigieAudit — Assistant Audit de Sécurité Web",
+  "description": "Plateforme d'orchestration et d'interprétation IA pour audits de sécurité web autorisés, avec vérification de portée, reconnaissance passive, contrôle de scan et rapports conformes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
