@@ -139,6 +139,22 @@ export function exportMissionPdf(mission: AuditMission): void {
       y += 1;
       addWrappedText(`Impact : ${f.plainLanguageImpact}`, 9, false, [51, 65, 85]);
       addWrappedText(`Justification : ${f.justification}`, 9, false, [71, 85, 105]);
+      const sourceFinding = mission.rawImportedFindings.find((finding) => finding.id === f.findingId);
+      if (sourceFinding) {
+        addWrappedText(`Preuve source (${sourceFinding.sourceTool}) : ${sourceFinding.evidence}`, 8.5, false, [71, 85, 105]);
+        if (sourceFinding.confidence) {
+          addWrappedText(`Confiance indiquée par le scanner : ${sourceFinding.confidence}`, 8.5, false, [71, 85, 105]);
+        }
+        if (sourceFinding.affectedLocations?.length) {
+          addWrappedText(`Emplacements : ${sourceFinding.affectedLocations.join(', ')}`, 8.5, false, [71, 85, 105]);
+        }
+        if (sourceFinding.references?.length) {
+          addWrappedText(`Références : ${sourceFinding.references.join(', ')}`, 8.5, false, [71, 85, 105]);
+        }
+        if (sourceFinding.sourceRecommendation) {
+          addWrappedText(`Recommandation du scanner : ${sourceFinding.sourceRecommendation}`, 8.5, false, [71, 85, 105]);
+        }
+      }
       if (f.isLikelyFalsePositive && f.falsePositiveReason) {
         addWrappedText(`Analyse faux positif : ${f.falsePositiveReason}`, 9, false, [180, 83, 9]);
       }
@@ -153,6 +169,10 @@ export function exportMissionPdf(mission: AuditMission): void {
       ensureSpace(16);
       addWrappedText(`[${r.sourceTool.toUpperCase()} · ${r.rawSeverity}] ${r.title} (${r.portOrPath})`, 9.5, true);
       addWrappedText(r.evidence, 9, false, [71, 85, 105]);
+      if (r.confidence) addWrappedText(`Confiance indiquée par le scanner : ${r.confidence}`, 8.5, false, [71, 85, 105]);
+      if (r.affectedLocations?.length) addWrappedText(`Emplacements : ${r.affectedLocations.join(', ')}`, 8.5, false, [71, 85, 105]);
+      if (r.references?.length) addWrappedText(`Références : ${r.references.join(', ')}`, 8.5, false, [71, 85, 105]);
+      if (r.sourceRecommendation) addWrappedText(`Recommandation du scanner : ${r.sourceRecommendation}`, 8.5, false, [71, 85, 105]);
       y += 3;
     }
   } else {
@@ -190,21 +210,27 @@ export function exportMissionWordDoc(mission: AuditMission): void {
   const findingsHtml =
     ai && ai.findings.length > 0
       ? ai.findings
-          .map(
-            (f) => `
+          .map((f) => {
+            const sourceFinding = mission.rawImportedFindings.find((finding) => finding.id === f.findingId);
+            return `
           <tr>
             <td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">${escapeHtml(f.severity)} (CVSS ${f.cvssEstimate.toFixed(1)})</td>
             <td style="padding:8px;border:1px solid #cbd5e1;">
               <strong>${escapeHtml(f.title)}</strong>${f.isLikelyFalsePositive ? ' <em>(Faux positif probable)</em>' : ''}<br/>
               <p style="margin:4px 0;">${escapeHtml(f.plainLanguageImpact)}</p>
               <p style="margin:4px 0;color:#475569;">${escapeHtml(f.justification)}</p>
+              ${sourceFinding ? `<p style="margin:4px 0;color:#475569;"><strong>Preuve source (${escapeHtml(sourceFinding.sourceTool)}) :</strong> ${escapeHtml(sourceFinding.evidence)}</p>` : ''}
+              ${sourceFinding?.confidence ? `<p style="margin:4px 0;color:#475569;">Confiance indiquée par le scanner : ${escapeHtml(sourceFinding.confidence)}</p>` : ''}
+              ${sourceFinding?.affectedLocations?.length ? `<p style="margin:4px 0;color:#475569;">Emplacements : ${escapeHtml(sourceFinding.affectedLocations.join(', '))}</p>` : ''}
+              ${sourceFinding?.references?.length ? `<p style="margin:4px 0;color:#475569;">Références : ${escapeHtml(sourceFinding.references.join(', '))}</p>` : ''}
+              ${sourceFinding?.sourceRecommendation ? `<p style="margin:4px 0;color:#475569;">Recommandation du scanner : ${escapeHtml(sourceFinding.sourceRecommendation)}</p>` : ''}
             </td>
             <td style="padding:8px;border:1px solid #cbd5e1;">
               ${escapeHtml(f.defensiveRemediation)}
               ${f.configurationExample ? `<pre style="background:#f1f5f9;padding:6px;margin-top:6px;font-size:11px;">${escapeHtml(f.configurationExample)}</pre>` : ''}
             </td>
-          </tr>`,
-          )
+          </tr>`;
+          })
           .join('')
       : mission.rawImportedFindings
           .map(
@@ -212,7 +238,13 @@ export function exportMissionWordDoc(mission: AuditMission): void {
           <tr>
             <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(r.rawSeverity)} (${escapeHtml(r.sourceTool)})</td>
             <td style="padding:8px;border:1px solid #cbd5e1;"><strong>${escapeHtml(r.title)}</strong><br/>${escapeHtml(r.portOrPath)}</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(r.evidence)}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;">
+              ${escapeHtml(r.evidence)}
+              ${r.confidence ? `<p>Confiance indiquée par le scanner : ${escapeHtml(r.confidence)}</p>` : ''}
+              ${r.affectedLocations?.length ? `<p>Emplacements : ${escapeHtml(r.affectedLocations.join(', '))}</p>` : ''}
+              ${r.references?.length ? `<p>Références : ${escapeHtml(r.references.join(', '))}</p>` : ''}
+              ${r.sourceRecommendation ? `<p>Recommandation du scanner : ${escapeHtml(r.sourceRecommendation)}</p>` : ''}
+            </td>
           </tr>`,
           )
           .join('');

@@ -35,6 +35,7 @@ function toWebHeaders(rawHeaders: IncomingHttpHeaders): Headers {
 export async function requestPinnedHttp(
   target: URL,
   validatedIp: string,
+  method: 'GET' | 'OPTIONS' = 'GET',
 ): Promise<{ statusCode: number | undefined; headers: Headers; body: string }> {
   const targetHostname = target.hostname.replace(/^\[|\]$/g, '');
   const transport = target.protocol === 'https:' ? https : http;
@@ -47,7 +48,7 @@ export async function requestPinnedHttp(
         hostname: validatedIp,
         port: target.port || undefined,
         path: `${target.pathname}${target.search}`,
-        method: 'GET',
+        method,
         headers: {
           Host: target.host,
           'User-Agent': 'VigieAudit-PassiveRecon/1.0 (+authorized-security-audit)',
@@ -281,9 +282,27 @@ export async function runPassiveRecon(
     cookiesSummary: [],
     detectedTechnologies: [],
   };
+  let htmlFindings: RawScanFinding[] = [];
 
   try {
     const response = await requestPinnedHttp(parsed, validatedIp);
+    if (
+      response.headers.get('content-type')?.toLowerCase().includes('text/html') ||
+      /<(?:html|form|input|script|iframe|img|link)\b/i.test(response.body)
+    ) {
+      htmlFindings = inspectHtmlResponse(response.body, parsed);
+    }
+    let optionsStatusCode: number | undefined;
+    let advertisedMethods: string[] = [];
+    let optionsError: string | undefined;
+    try {
+      const optionsResponse = await requestPinnedHttp(parsed, validatedIp, 'OPTIONS');
+      optionsStatusCode = optionsResponse.statusCode;
+      advertisedMethods = parseAdvertisedMethods(optionsResponse.headers.get('allow'));
+    } catch (error) {
+      optionsError = error instanceof Error ? error.message : 'Échec de la vérification OPTIONS.';
+    }
+
     const bodyText = response.body;
     const secHeaders: Record<string, SecurityHeaderAssessment> = {};
     for (const hName of SECURITY_HEADERS_TO_CHECK) {
@@ -306,6 +325,9 @@ export async function runPassiveRecon(
       statusCode: response.statusCode,
       finalUrl: response.headers.get('location') || parsed.toString(),
       serverHeader: response.headers.get('server') ?? undefined,
+      optionsStatusCode,
+      advertisedMethods,
+      optionsError,
       securityHeaders: secHeaders,
       cookiesSummary: parseSetCookieHeaders(response.headers),
       detectedTechnologies: detectTechnologiesFromResponse(response.headers, bodyText),
@@ -339,11 +361,11 @@ export async function runPassiveRecon(
     http: httpResult,
   };
 
-  const findings = extractPassiveFindings(result, parsed);
+  const findings = [...extractPassiveFindings(result, parsed), ...htmlFindings];
   return { result, findings };
 }
 
-function extractPassiveFindings(recon: PassiveReconResult, parsed: URL): RawScanFinding[] {
+export function extractPassiveFindings(recon: PassiveReconResult, parsed: URL): RawScanFinding[] {
   const findings: RawScanFinding[] = [];
   let idx = 1;
   const nextId = () => `PASSIVE-${String(idx++).padStart(3, '0')}`;
@@ -397,6 +419,22 @@ function extractPassiveFindings(recon: PassiveReconResult, parsed: URL): RawScan
   }
 
   if (!recon.http.error) {
+    const riskyMethods = (recon.http.advertisedMethods ?? []).filter((method) =>
+      ['TRACE', 'PUT', 'DELETE', 'CONNECT'].includes(method),
+    );
+    if (riskyMethods.length > 0) {
+      findings.push({
+        id: nextId(),
+        sourceTool: 'passive_recon',
+        title: 'Méthodes HTTP sensibles annoncées par OPTIONS',
+        category: 'Configuration HTTP',
+        rawSeverity: 'Low',
+        portOrPath: parsed.pathname || '/',
+        evidence: `La réponse OPTIONS annonce ${riskyMethods.join(', ')}. Cette vérification observe uniquement l’en-tête Allow ; aucune de ces méthodes n’a été appelée et leur disponibilité effective n’est pas confirmée.`,
+        cveOrCwe: 'CWE-16',
+      });
+    }
+
     const h = recon.http.securityHeaders;
     if (h['strict-transport-security']?.assessment === 'missing' && parsed.protocol === 'https:') {
       findings.push({
@@ -538,6 +576,158 @@ function extractPassiveFindings(recon: PassiveReconResult, parsed: URL): RawScan
       portOrPath: 'DNS/TXT',
       evidence: `Serveurs MX présents (${recon.dnsRecords.MX.join(', ')}) sans politique v=spf1 détectée.`,
       cveOrCwe: 'CWE-290',
+    });
+  }
+
+  return findings;
+}
+
+export function parseAdvertisedMethods(value: string | null): string[] {
+  if (!value) return [];
+  return [...new Set(
+    value
+      .split(',')
+      .map((method) => method.trim().toUpperCase())
+      .filter((method) => /^[A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,19}$/.test(method)),
+  )].slice(0, 20);
+}
+
+function getHtmlAttribute(tag: string, name: string): string | undefined {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = tag.match(new RegExp(`\\b${escapedName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
+  const rawValue = match?.[1] ?? match?.[2] ?? match?.[3];
+  return rawValue
+    ?.replace(/&amp;/gi, '&')
+    .replace(/&#x([0-9a-f]+);/gi, (_entity, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_entity, code: string) => String.fromCodePoint(Number.parseInt(code, 10)));
+}
+
+function resolveHttpUrl(value: string | undefined, pageUrl: URL): URL | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value, pageUrl);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function inspectHtmlResponse(html: string, pageUrl: URL): RawScanFinding[] {
+  if (!/<(?:html|form|input|script|iframe|img|link)\b/i.test(html)) return [];
+
+  const findings: RawScanFinding[] = [];
+  const forms = [...html.matchAll(/<form\b[^>]*>[\s\S]*?(?:<\/form\s*>|$)/gi)];
+  let insecurePasswordForms = 0;
+  const insecurePasswordContext = new Set<string>();
+  let externalFormDestinations: string[] = [];
+
+  for (const [formHtml] of forms) {
+    if (!/<input\b(?=[^>]*\btype\s*=\s*(?:"password"|'password'|password(?:\s|\/?>)))[^>]*>/i.test(formHtml)) {
+      continue;
+    }
+
+    const formTag = formHtml.match(/<form\b[^>]*>/i)?.[0] ?? '';
+    const action = getHtmlAttribute(formTag, 'action');
+    const actionUrl = resolveHttpUrl(action, pageUrl);
+    if (pageUrl.protocol === 'http:' || actionUrl?.protocol === 'http:') {
+      insecurePasswordForms += 1;
+      if (pageUrl.protocol === 'http:') insecurePasswordContext.add(`page servie en HTTP: ${pageUrl.href}`);
+      if (actionUrl?.protocol === 'http:') insecurePasswordContext.add(`destination HTTP: ${actionUrl.href}`);
+    }
+
+    if (actionUrl && actionUrl.origin !== pageUrl.origin) {
+      externalFormDestinations.push(actionUrl.origin);
+    }
+  }
+
+  if (insecurePasswordForms > 0) {
+    findings.push({
+      id: 'PASSIVE-HTML-PASSWORD-HTTP',
+      sourceTool: 'passive_recon',
+      title: 'Formulaire de mot de passe observé sans transport HTTPS',
+      category: 'Configuration de formulaire',
+      rawSeverity: 'High',
+      portOrPath: pageUrl.pathname || '/',
+      evidence: `${insecurePasswordForms} formulaire(s) contenant un champ de mot de passe sont associés à un contexte HTTP : ${[...insecurePasswordContext].slice(0, 5).join(', ')}. Aucun formulaire n’a été soumis et aucune valeur n’a été lue.`,
+      cveOrCwe: 'CWE-319',
+    });
+  }
+
+  const uniqueExternalFormDestinations = [...new Set(externalFormDestinations)].slice(0, 10);
+  if (uniqueExternalFormDestinations.length > 0) {
+    findings.push({
+      id: 'PASSIVE-HTML-EXTERNAL-FORM',
+      sourceTool: 'passive_recon',
+      title: 'Formulaire observé avec une destination sur un autre domaine',
+      category: 'Configuration de formulaire',
+      rawSeverity: 'Low',
+      portOrPath: pageUrl.pathname || '/',
+      evidence: `La page déclare un ou plusieurs formulaires contenant un champ de mot de passe dont la destination est externe : ${uniqueExternalFormDestinations.join(', ')}. Cela peut être attendu (par exemple un fournisseur d’identité) ; validez le besoin et le propriétaire de la destination. Aucun formulaire n’a été soumis.`,
+      cveOrCwe: 'CWE-668',
+    });
+  }
+
+  const insecureResources = new Set<string>();
+  const resourceTags = [...html.matchAll(/<(?:script|iframe|img|link|source|video|audio)\b[^>]*>/gi)];
+  for (const [tag] of resourceTags) {
+    const attribute = /^<link\b/i.test(tag) ? 'href' : 'src';
+    const resourceUrl = resolveHttpUrl(getHtmlAttribute(tag, attribute), pageUrl);
+    if (pageUrl.protocol === 'https:' && resourceUrl?.protocol === 'http:') {
+      insecureResources.add(`${tag.match(/^<([a-z]+)/i)?.[1]?.toLowerCase() ?? 'resource'}: ${resourceUrl.href}`);
+    }
+  }
+
+  if (insecureResources.size > 0) {
+    findings.push({
+      id: 'PASSIVE-HTML-MIXED-CONTENT',
+      sourceTool: 'passive_recon',
+      title: 'Ressource HTTP référencée dans une page HTTPS',
+      category: 'Transport & Contenu Web',
+      rawSeverity: 'Medium',
+      portOrPath: pageUrl.pathname || '/',
+      evidence: `Références HTTP observées dans le HTML (sans requête vers ces ressources) : ${[...insecureResources].slice(0, 10).join('; ')}.`,
+      cveOrCwe: 'CWE-319',
+    });
+  }
+
+  const externalScriptsWithoutIntegrity = new Set<string>();
+  for (const [tag] of html.matchAll(/<script\b[^>]*>/gi)) {
+    const scriptUrl = resolveHttpUrl(getHtmlAttribute(tag, 'src'), pageUrl);
+    if (
+      scriptUrl &&
+      scriptUrl.origin !== pageUrl.origin &&
+      !getHtmlAttribute(tag, 'integrity')
+    ) {
+      externalScriptsWithoutIntegrity.add(scriptUrl.origin);
+    }
+  }
+
+  if (externalScriptsWithoutIntegrity.size > 0) {
+    findings.push({
+      id: 'PASSIVE-HTML-EXTERNAL-SCRIPT',
+      sourceTool: 'passive_recon',
+      title: 'Script tiers sans attribut d’intégrité observé',
+      category: 'Dépendances Web',
+      rawSeverity: 'Info',
+      portOrPath: pageUrl.pathname || '/',
+      evidence: `La page référence des scripts tiers sans attribut integrity : ${[...externalScriptsWithoutIntegrity].slice(0, 10).join(', ')}. Vérifiez la politique de dépendances ; ce constat seul ne prouve pas qu’un script est compromis.`,
+      cveOrCwe: 'CWE-829',
+    });
+  }
+
+  const sourceMapReferences = [...html.matchAll(/\/\/[#@]\s*sourceMappingURL=([^\s*]+)/g)]
+    .map((match) => match[1])
+    .filter(Boolean);
+  if (sourceMapReferences.length > 0) {
+    findings.push({
+      id: 'PASSIVE-HTML-SOURCE-MAP',
+      sourceTool: 'passive_recon',
+      title: 'Référence à une source map observée dans le HTML',
+      category: 'Divulgation potentielle d’information',
+      rawSeverity: 'Info',
+      portOrPath: pageUrl.pathname || '/',
+      evidence: `Références sourceMappingURL visibles dans la réponse HTML : ${[...new Set(sourceMapReferences)].slice(0, 5).join(', ')}. Aucun fichier source map n’a été demandé ; sa disponibilité et son contenu ne sont pas vérifiés.`,
+      cveOrCwe: 'CWE-540',
     });
   }
 

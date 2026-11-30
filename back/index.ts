@@ -6,6 +6,8 @@ import type {
   AuditMission,
   AuthorizationRigor,
   RawScanFinding,
+  ScanExecution,
+  ScanProfileId,
   UserProfile,
   UserRole,
 } from '../shared/types/audit.ts';
@@ -22,8 +24,9 @@ import {
   verifySessionToken,
 } from './crypto.ts';
 import { validateTargetScope } from './scopeValidator.ts';
+import { runSafeChecks, SAFE_CHECK_PROFILES } from './safeChecks/index.ts';
 import { runPassiveRecon } from './passiveRecon.ts';
-import { parseRawToolOutput } from './reportParser.ts';
+import { mergeImportedFindings, parseRawToolOutput } from './reportParser.ts';
 import { interpretAuditFindingsWithAi } from './aiInterpreter.ts';
 import {
   appendAuditLog,
@@ -166,8 +169,18 @@ async function startServer() {
   // 2. Scan Profiles & Tool Availability
   app.get('/api/scan-profiles', requireAuth, (_req, res) => {
     res.json({
-      profiles: [],
-      scanExecutionAvailable: false,
+      profiles: Object.entries(SAFE_CHECK_PROFILES).map(([id, profile]) => ({
+        id: id as ScanProfileId,
+        label: profile.label,
+        tools: profile.modules,
+        riskLevel: 'Faible' as const,
+        estimatedDuration: 'Environ 1 minute',
+        requiresConfirmation: true,
+        defaultRateLimitRps: profile.rateLimitRps,
+        maxRateLimitRps: profile.rateLimitRps,
+        description: 'Vérifications défensives côté serveur uniquement (DNS, TLS, en-têtes HTTP). Aucun code d’exploitation ni payload.',
+      })),
+      scanExecutionAvailable: true,
     });
   });
 
@@ -694,12 +707,12 @@ async function startServer() {
     },
   );
 
-  // Active scans remain disabled until a real isolated scanner runtime is configured.
+  // 6. Active scan execution (safe checks côté serveur uniquement)
   app.post(
     '/api/missions/:id/scans',
     requireAuth,
     requireRole(['admin', 'consultant']),
-    (req: AuthenticatedRequest, res) => {
+    async (req: AuthenticatedRequest, res) => {
       const actor = req.user!;
       const mission = getMissionById(String(req.params.id));
       if (!mission) {
@@ -708,18 +721,156 @@ async function startServer() {
       }
       if (!requireApprovedAuthorization(mission, actor, 'ACTIVE_SCAN', res)) return;
 
+      const scopeCheck = await validateTargetScope(
+        mission.targetUrl,
+        mission.authorizedDomains,
+        mission.exclusions,
+      );
+      if (!scopeCheck.valid) {
+        mission.scopeValidation = scopeCheck;
+        mission.status = 'bloquee';
+        mission.updatedAt = new Date().toISOString();
+        updateMissionRecord(mission);
+
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'OUT_OF_SCOPE_BLOCKED_SCAN',
+          missionId: mission.id,
+          target: mission.targetUrl,
+          authorizationRef: mission.authorizationRef,
+          details: scopeCheck.reason,
+        });
+
+        res.status(403).json({ error: scopeCheck.reason, mission });
+        return;
+      }
+
+      if (mission.scans.some((scan) => scan.status === 'running')) {
+        res.status(409).json({ error: 'Un scan est déjà en cours sur cette mission.' });
+        return;
+      }
+
+      const body = req.body as {
+        profileId?: ScanProfileId;
+        rateLimitRps?: number;
+        confirmationText?: string;
+        attestedCompliance?: boolean;
+      };
+      const profileId = body.profileId || 'passive_deep';
+      const rateLimitRps = typeof body.rateLimitRps === 'number' && body.rateLimitRps > 0
+        ? Math.min(body.rateLimitRps, SAFE_CHECK_PROFILES[profileId].maxRateLimitRps)
+        : SAFE_CHECK_PROFILES[profileId].rateLimitRps;
+
+      if (
+        body.confirmationText?.trim().toUpperCase() !== 'CONFIRMER' ||
+        body.attestedCompliance !== true
+      ) {
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'ACTIVE_SCAN_REJECTED_CONFIRMATION',
+          missionId: mission.id,
+          target: mission.targetUrl,
+          authorizationRef: mission.authorizationRef,
+          details: 'Confirmation explicite manquante (CONFIRMER + attestation).',
+        });
+        res.status(400).json({
+          error: 'Cochez l’attestation et saisissez CONFIRMER pour lancer le scan.',
+        });
+        return;
+      }
+
+      const scanId = `scan-${crypto.randomUUID().slice(0, 8)}`;
+      const now = new Date().toISOString();
+
+      const scanExecution: ScanExecution = {
+        id: scanId,
+        profileId,
+        profileLabel: SAFE_CHECK_PROFILES[profileId].label,
+        status: 'running',
+        startedAt: now,
+        confirmedBy: actor.id,
+        confirmationTimestamp: now,
+        rateLimitRps,
+        progress: 0,
+        currentStep: 'Initialisation des vérifications défensives',
+        containerSandboxId: 'safe-checks-backend',
+        toolAvailability: {
+          nmap: false,
+          owaspZap: false,
+          nikto: false,
+          testssl: false,
+        },
+        findings: [],
+        rawOutputSummary: '',
+      };
+
+      mission.scans.push(scanExecution);
+      mission.status = 'en_cours';
+      mission.updatedAt = now;
+      updateMissionRecord(mission);
+
       appendAuditLog({
         actorName: actor.name,
         actorRole: actor.role,
-        action: 'ACTIVE_SCAN_REJECTED_NOT_CONFIGURED',
+        action: 'ACTIVE_SCAN_STARTED',
         missionId: mission.id,
         target: mission.targetUrl,
         authorizationRef: mission.authorizationRef,
-        details: 'Aucun moteur de scan actif isolé n’est configuré ; aucune requête de scan n’a été envoyée.',
+        details: `Scan défensif démarré : ${SAFE_CHECK_PROFILES[profileId].label} (${rateLimitRps} req/s max).`,
       });
-      res.status(503).json({
-        error: 'Moteur de scan actif isolé non configuré. Aucun scan n’a été lancé. Importez un rapport réel obtenu séparément avec autorisation.',
-      });
+
+      try {
+        const { findings, executedChecks, skippedChecks, modules } = await runSafeChecks(
+          mission.targetUrl,
+        );
+
+        scanExecution.status = 'completed';
+        scanExecution.finishedAt = new Date().toISOString();
+        scanExecution.progress = 100;
+        scanExecution.currentStep = 'Vérifications terminées';
+        scanExecution.findings = findings;
+        scanExecution.rawOutputSummary = `Modules exécutés : ${executedChecks.join(', ')}${skippedChecks.length > 0 ? ` · Ignorés : ${skippedChecks.join(', ')}` : ''}. ${findings.length} constat(s) relevé(s).`;
+
+        const nonSafe = mission.rawImportedFindings.filter((f) => f.sourceTool !== 'safe_checks');
+        mission.rawImportedFindings = [...findings, ...nonSafe];
+        mission.status = 'en_cours';
+        mission.updatedAt = new Date().toISOString();
+        updateMissionRecord(mission);
+
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'ACTIVE_SCAN_COMPLETED',
+          missionId: mission.id,
+          target: mission.targetUrl,
+          authorizationRef: mission.authorizationRef,
+          details: `Scan défensif terminé : ${findings.length} constat(s) relevé(s) via ${executedChecks.length} module(s).`,
+        });
+
+        res.json({ mission, scan: scanExecution, modules });
+      } catch (err) {
+        scanExecution.status = 'aborted';
+        scanExecution.finishedAt = new Date().toISOString();
+        scanExecution.currentStep = 'Échec du scan';
+        mission.updatedAt = new Date().toISOString();
+        updateMissionRecord(mission);
+
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'ACTIVE_SCAN_FAILED',
+          missionId: mission.id,
+          target: mission.targetUrl,
+          authorizationRef: mission.authorizationRef,
+          details: err instanceof Error ? err.message : 'Échec inconnu du scan défensif.',
+        });
+
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Échec du scan défensif.',
+        });
+      }
     },
   );
 
@@ -770,10 +921,8 @@ async function startServer() {
         const contentToParse = rawContent ?? '';
 
         const parsedFindings = parseRawToolOutput(contentToParse, sourceTool);
-        const existingPassive = mission.rawImportedFindings.filter(
-          (f) => f.sourceTool === 'passive_recon',
-        );
-        mission.rawImportedFindings = [...existingPassive, ...parsedFindings];
+        const mergeResult = mergeImportedFindings(mission.rawImportedFindings, parsedFindings);
+        mission.rawImportedFindings = mergeResult.findings;
         mission.status = 'en_cours';
         mission.updatedAt = new Date().toISOString();
         updateMissionRecord(mission);
@@ -785,10 +934,15 @@ async function startServer() {
           missionId: mission.id,
           target: mission.targetUrl,
           authorizationRef: mission.authorizationRef,
-          details: `${parsedFindings.length} résultat(s) brut(s) normalisé(s) pour analyse IA.`,
+          details: `${mergeResult.addedCount} nouveau(x) constat(s), ${mergeResult.duplicateCount} doublon(s) consolidé(s) depuis un rapport importé.`,
         });
 
-        res.json({ mission, importedCount: parsedFindings.length });
+        res.json({
+          mission,
+          importedCount: parsedFindings.length,
+          addedCount: mergeResult.addedCount,
+          duplicateCount: mergeResult.duplicateCount,
+        });
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Erreur lors du traitement du fichier brut.',

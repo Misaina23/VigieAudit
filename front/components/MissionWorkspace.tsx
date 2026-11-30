@@ -249,8 +249,18 @@ export function MissionWorkspace({
   const handleRawFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    setRawImportText(text);
+    if (file.size > 1_900_000) {
+      setErrorMsg('Le rapport dépasse la limite de 1,9 Mio.');
+      e.target.value = '';
+      return;
+    }
+    try {
+      const text = await file.text();
+      setRawImportText(text);
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg('Impossible de lire le fichier de rapport.');
+    }
   };
 
   const importRawResults = async () => {
@@ -272,6 +282,8 @@ export function MissionWorkspace({
       const data = (await res.json()) as {
         mission?: AuditMission;
         importedCount?: number;
+        addedCount?: number;
+        duplicateCount?: number;
         error?: string;
       };
 
@@ -280,7 +292,7 @@ export function MissionWorkspace({
       } else {
         onMissionUpdated(data.mission);
         setSuccessMsg(
-          `${data.importedCount ?? 0} observation(s) brute(s) normalisée(s) et prête(s) pour l’analyse IA.`,
+          `${data.addedCount ?? data.importedCount ?? 0} nouveau(x) constat(s) ajouté(s), ${data.duplicateCount ?? 0} doublon(s) consolidé(s). ${data.mission.rawImportedFindings.length} constat(s) au total pour l’analyse Gemini.`,
         );
       }
     } catch {
@@ -661,7 +673,7 @@ export function MissionWorkspace({
           [
             { id: 'scope', label: '1. Portée & Autorisation' },
             { id: 'passive', label: '2. Reconnaissance passive' },
-            { id: 'active', label: '3. Scan actif & Imports' },
+            { id: 'active', label: '3. Rapports de scan' },
             { id: 'ai_report', label: '4. Interprétation IA & Rapport' },
           ] as const
         ).map((tab) => (
@@ -733,10 +745,10 @@ export function MissionWorkspace({
           <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Reconnaissance passive sans interaction intrusive
+                Vérifications réseau et HTTP à faible impact
               </h2>
               <p className="mt-1 text-xs text-slate-600">
-                Interroge les enregistrements DNS publics, inspecte le certificat SSL/TLS et analyse les en-têtes HTTP de sécurité.
+                Analyse DNS/TLS et configuration HTTP ; envoie un GET de lecture puis un OPTIONS sur cette seule URL autorisée. Aucune autre méthode, aucun formulaire et aucun chemin supplémentaire ne sont testés.
               </p>
             </div>
             {!isReadOnly && (
@@ -751,8 +763,8 @@ export function MissionWorkspace({
                   {busyAction === 'passive'
                     ? 'Collecte en cours…'
                     : mission.passiveRecon
-                      ? 'Actualiser la reconnaissance'
-                      : 'Lancer la reconnaissance passive'}
+                      ? 'Relancer les vérifications sûres'
+                      : 'Lancer les vérifications sûres'}
                 </span>
               </button>
             )}
@@ -774,9 +786,68 @@ export function MissionWorkspace({
                   : 'non vérifiée'}
             </div>
             <p className="mt-1 text-xs text-sky-900">
-              Cela indique uniquement si une réponse HTTP a été observée depuis le serveur d’audit. Ce n’est pas un test de connexion authentifiée, de droits utilisateur ou d’accès aux fonctions privées.
+              Vérification limitée à la réponse de lecture et aux méthodes annoncées par OPTIONS sur l’URL saisie. Les méthodes annoncées ne sont pas appelées. Ceci ne teste pas la connexion authentifiée, les droits utilisateur ou l’accès aux fonctions privées.
             </p>
+            {mission.passiveRecon?.http.optionsStatusCode !== undefined && (
+              <div className="mt-3 border-t border-sky-200 pt-2 text-xs">
+                <span className="font-semibold">Réponse OPTIONS :</span>{' '}
+                HTTP {mission.passiveRecon.http.optionsStatusCode}
+                <span className="ml-2 font-semibold">Méthodes annoncées :</span>{' '}
+                {mission.passiveRecon.http.advertisedMethods?.join(', ') || 'aucune en-tête Allow observée'}
+              </div>
+            )}
+            {mission.passiveRecon?.http.optionsError && (
+              <p className="mt-2 text-xs text-amber-900">
+                OPTIONS non concluant : {mission.passiveRecon.http.optionsError}
+              </p>
+            )}
           </div>
+
+          {mission.passiveRecon && (
+            <section className="rounded-xl border border-slate-200 bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Constats de configuration observés
+                </h3>
+                <span className="text-xs text-slate-500">
+                  {mission.rawImportedFindings.filter((finding) => finding.sourceTool === 'passive_recon').length} constat(s)
+                </span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                Résultats dérivés du DNS, de TLS et de la réponse à l’unique URL vérifiée. L’analyse HTML est locale : aucun formulaire n’est envoyé et aucun script, ressource ou source map référencé n’est téléchargé.
+              </p>
+              {mission.rawImportedFindings.filter((finding) => finding.sourceTool === 'passive_recon').length > 0 ? (
+                <div className="mt-4 divide-y divide-slate-100">
+                  {mission.rawImportedFindings
+                    .filter((finding) => finding.sourceTool === 'passive_recon')
+                    .map((finding) => (
+                      <article key={finding.id} className="space-y-1.5 py-3 first:pt-0 last:pb-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <SeverityText severity={
+                            finding.rawSeverity === 'High' || finding.rawSeverity === 'Critique'
+                              ? 'Élevé'
+                              : finding.rawSeverity === 'Medium' || finding.rawSeverity === 'Moyen'
+                                ? 'Moyen'
+                                : finding.rawSeverity === 'Low' || finding.rawSeverity === 'Faible'
+                                  ? 'Faible'
+                                  : 'Informatif'
+                          } />
+                          <span className="text-xs font-semibold text-slate-900">{finding.title}</span>
+                          {finding.cveOrCwe && (
+                            <span className="text-xs font-mono text-slate-400">{finding.cveOrCwe}</span>
+                          )}
+                        </div>
+                        <p className="text-xs leading-relaxed text-slate-600">{finding.evidence}</p>
+                      </article>
+                    ))}
+                </div>
+              ) : (
+                <p className="mt-3 text-xs text-slate-600">
+                  Aucun constat de configuration généré pour cette réponse. Cela ne signifie pas que l’application est exempte de vulnérabilités.
+                </p>
+              )}
+            </section>
+          )}
 
           {mission.passiveRecon ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -893,13 +964,13 @@ export function MissionWorkspace({
         </div>
       )}
 
-      {/* TAB 3: Active Scan Orchestrator & Raw Imports */}
+      {/* TAB 3: External Reports & Findings */}
       {activeTab === 'active' && (
         <div className="space-y-6">
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
-            <div className="font-semibold">Scans actifs non disponibles dans cette version</div>
+            <div className="font-semibold">Importer des rapports de scanners externes</div>
             <p className="mt-1 text-xs leading-relaxed">
-              Aucun moteur isolé Nmap/ZAP/Nikto n’est configuré : aucun scan d’injection n’est exécuté ici. Importez un rapport réel obtenu avec l’autorisation requise. L’absence de résultat importé signifie « non évalué », jamais « vulnérabilité absente ».
+              Cette application ne lance pas Nmap, ZAP ou Nikto. Ses vérifications intégrées se limitent à DNS/TLS et à une lecture bornée de l’URL autorisée ; pour les tests applicatifs, importez le rapport d’un outil exécuté séparément avec l’autorisation requise. L’absence de résultat signifie « non évalué », jamais « vulnérabilité absente ».
             </p>
             <p className="mt-2 text-xs leading-relaxed">
               Les rapports importés sont analysés à des fins défensives uniquement : aucun payload d’injection SQL/XSS/commande, contournement actif d’authentification, scan intrusif en production, maintien d’accès clandestin ou évasion de détection ne sera fourni.
@@ -924,7 +995,7 @@ export function MissionWorkspace({
 
           {!isReadOnly && (
             <div className="rounded-xl border border-slate-200 bg-white p-5 text-xs text-slate-700">
-              L’exécution active est désactivée. La reconnaissance DNS/TLS/HTTP passive est disponible dans l’onglet précédent ; pour les injections et autres tests, importez le rapport complet d’un scanner réel utilisé dans le périmètre autorisé.
+              Les vérifications automatiques intégrées sont volontairement limitées à DNS/TLS, un GET de lecture et un OPTIONS sur l’URL explicitement autorisée (onglet précédent). Aucun formulaire, autre verbe HTTP, autre chemin ni test d’authentification n’est tenté. Pour des résultats applicatifs, importez le rapport d’un outil utilisé séparément dans le cadre autorisé.
             </div>
           )}
 
@@ -934,10 +1005,10 @@ export function MissionWorkspace({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">
-                    Import de résultats bruts (Nmap, OWASP ZAP, Nikto, testssl.sh)
+                    Rapports de tests applicatifs
                   </h2>
                   <p className="mt-1 text-xs text-slate-600">
-                    Importez une sortie JSON ou XML issue d’un outil réellement exécuté. La provenance du fichier n’est pas vérifiée par l’application : confirmez vous-même l’outil, la cible et l’autorisation avant l’import.
+                    Importez une sortie JSON ou XML issue d’un outil réellement exécuté sur la cible autorisée. Les constats similaires sont consolidés entre les imports ; les détails connus (preuve, confiance, recommandation et emplacements) sont transmis à Gemini. La provenance du fichier n’est pas vérifiée par l’application : confirmez vous-même l’outil, la cible et l’autorisation avant l’import.
                   </p>
                 </div>
 
@@ -967,7 +1038,7 @@ export function MissionWorkspace({
                 rows={4}
                 value={rawImportText}
                 onChange={(e) => setRawImportText(e.target.value)}
-                placeholder="Collez ici le contenu JSON (OWASP ZAP, Nikto, testssl.sh) ou XML (Nmap)…"
+                placeholder="Collez ici le contenu JSON (OWASP ZAP, Nikto, testssl.sh) ou XML (Nmap)… (maximum 1,9 Mio)"
                 className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600"
               />
 
@@ -1207,7 +1278,7 @@ export function MissionWorkspace({
                       <th className="py-2.5 px-4">Famille</th>
                       <th className="py-2.5 px-4">Constat</th>
                       <th className="py-2.5 px-4">Cible / Port</th>
-                      <th className="py-2.5 px-4">Preuve technique</th>
+                      <th className="py-2.5 px-4">Preuve et détails du rapport</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -1218,7 +1289,21 @@ export function MissionWorkspace({
                         <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{classifySecurityFinding(r)}</td>
                         <td className="py-2.5 px-4 font-medium text-slate-900">{r.title}</td>
                         <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">{r.portOrPath}</td>
-                        <td className="py-2.5 px-4 text-slate-600">{r.evidence}</td>
+                        <td className="py-2.5 px-4 text-slate-600">
+                          <div>{r.evidence}</div>
+                          {r.confidence && <div className="mt-1 text-slate-500">Confiance source : {r.confidence}</div>}
+                          {r.sourceRecommendation && <div className="mt-1 text-emerald-800">Piste du scanner : {r.sourceRecommendation}</div>}
+                          {(r.affectedLocations?.length ?? 0) > 0 && (
+                            <div className="mt-1 font-mono text-slate-500">
+                              Emplacements : {r.affectedLocations?.join(', ')}
+                            </div>
+                          )}
+                          {(r.references?.length ?? 0) > 0 && (
+                            <div className="mt-1 break-all text-sky-700">
+                              Références : {r.references?.join(', ')}
+                            </div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

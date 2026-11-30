@@ -95,6 +95,9 @@ export interface PassiveReconResult {
     statusCode?: number;
     finalUrl?: string;
     serverHeader?: string;
+    optionsStatusCode?: number;
+    advertisedMethods?: string[];
+    optionsError?: string;
     securityHeaders: Record<string, SecurityHeaderAssessment>;
     cookiesSummary: Array<{
       name: string;
@@ -113,13 +116,17 @@ export interface PassiveReconResult {
 
 export interface RawScanFinding {
   id: string;
-  sourceTool: 'passive_recon' | 'nmap' | 'owasp_zap' | 'nikto' | 'testssl';
+  sourceTool: 'passive_recon' | 'safe_checks' | 'nmap' | 'owasp_zap' | 'nikto' | 'testssl';
   title: string;
   category: string;
   rawSeverity: string;
   portOrPath: string;
   evidence: string;
   cveOrCwe?: string;
+  confidence?: string;
+  sourceRecommendation?: string;
+  references?: string[];
+  affectedLocations?: string[];
 }
 
 export interface ScanExecution {
