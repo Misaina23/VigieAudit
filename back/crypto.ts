@@ -1,15 +1,26 @@
 import crypto from 'node:crypto';
 import type { AuditChainVerification, AuditLogEntry, UserProfile } from '../shared/types/audit.ts';
 
-const SESSION_SECRET =
-  process.env.AUDIT_SESSION_SECRET && process.env.AUDIT_SESSION_SECRET.length >= 16
-    ? crypto.createHash('sha256').update(process.env.AUDIT_SESSION_SECRET).digest()
-    : crypto.randomBytes(32);
+function getEncryptionKey(): Buffer {
+  const configuredKey = process.env.AUDIT_ENCRYPTION_KEY?.trim();
+  if (!configuredKey || configuredKey.length < 32) {
+    throw new Error('AUDIT_ENCRYPTION_KEY doit être configurée avec au moins 32 caractères.');
+  }
+  return crypto.createHash('sha256').update(configuredKey).digest();
+}
 
-const ENCRYPTION_KEY =
-  process.env.AUDIT_ENCRYPTION_KEY && process.env.AUDIT_ENCRYPTION_KEY.length >= 16
-    ? crypto.createHash('sha256').update(process.env.AUDIT_ENCRYPTION_KEY).digest()
-    : crypto.randomBytes(32);
+function getSessionSecret(): Buffer {
+  const configuredSecret = process.env.AUDIT_SESSION_SECRET?.trim();
+  if (!configuredSecret || configuredSecret.length < 32) {
+    throw new Error('AUDIT_SESSION_SECRET doit être configurée avec au moins 32 caractères.');
+  }
+  return crypto.createHash('sha256').update(configuredSecret).digest();
+}
+
+export function assertSecuritySecretsConfigured(): void {
+  getEncryptionKey();
+  getSessionSecret();
+}
 
 export interface EncryptedProof {
   encryptedBlob: string;
@@ -20,7 +31,7 @@ export interface EncryptedProof {
 export function encryptProof(plaintext: string): EncryptedProof {
   const normalized = plaintext.trim();
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
   const encrypted = Buffer.concat([cipher.update(normalized, 'utf8'), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
@@ -50,6 +61,24 @@ export function encryptProof(plaintext: string): EncryptedProof {
   };
 }
 
+export function decryptProof(encryptedBlob: string): string {
+  const [ivHex, authTagHex, encryptedHex] = encryptedBlob.split(':');
+  if (!ivHex || !authTagHex || !encryptedHex) {
+    throw new Error('Preuve chiffrée invalide.');
+  }
+
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    getEncryptionKey(),
+    Buffer.from(ivHex, 'hex'),
+  );
+  decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
+  return Buffer.concat([
+    decipher.update(Buffer.from(encryptedHex, 'hex')),
+    decipher.final(),
+  ]).toString('utf8');
+}
+
 export function signSessionToken(user: UserProfile): string {
   const payload = {
     sub: user.id,
@@ -62,7 +91,7 @@ export function signSessionToken(user: UserProfile): string {
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(encoded)
     .digest('base64url');
   return `${encoded}.${sig}`;
@@ -75,7 +104,7 @@ export function verifySessionToken(token: string): UserProfile | null {
   if (!encoded || !sig) return null;
 
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(encoded)
     .digest('base64url');
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw, ShieldAlert } from 'lucide-react';
 import type { AuditChainVerification, AuditLogEntry } from '../../shared/types/audit';
 import { apiFetch } from '../lib/api';
+import { Pagination } from './Pagination';
 
 interface AuditLogViewProps {
   token: string;
@@ -12,6 +13,11 @@ export function AuditLogView({ token }: AuditLogViewProps) {
   const [verification, setVerification] = useState<AuditChainVerification | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
+  const totalPages = Math.max(1, Math.ceil(logs.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedLogs = logs.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const loadLogs = async () => {
     setLoading(true);
@@ -29,6 +35,7 @@ export function AuditLogView({ token }: AuditLogViewProps) {
         setErrorMsg(data.error || 'Impossible de charger le journal d’audit.');
       } else {
         setLogs(data.logs ?? []);
+        setPage(1);
         setVerification(data.verification ?? null);
       }
     } catch {
@@ -134,7 +141,7 @@ export function AuditLogView({ token }: AuditLogViewProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
-                {logs.map((entry) => (
+                {paginatedLogs.map((entry) => (
                   <tr key={entry.id} className="hover:bg-slate-50/70">
                     <td className="py-3 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
                       {String(entry.seq).padStart(4, '0')}
@@ -165,6 +172,17 @@ export function AuditLogView({ token }: AuditLogViewProps) {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {!loading && logs.length > 0 && (
+          <div className="px-4 pb-4">
+            <Pagination
+              currentPage={currentPage}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              pageSize={pageSize}
+              totalItems={logs.length}
+            />
           </div>
         )}
       </div>

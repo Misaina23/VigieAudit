@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Plus, Search, Shield } from 'lucide-react';
 import type { AuditMission, MissionStatus, UserRole } from '../../shared/types/audit';
+import { isAuthorizationWindowActive } from '../../shared/authorizationWindow';
 import { MissionStatusText } from './StatusIndicator';
+import { Pagination } from './Pagination';
 
 interface MissionsDashboardProps {
   missions: AuditMission[];
@@ -13,6 +15,16 @@ interface MissionsDashboardProps {
 
 type FilterTab = 'all' | MissionStatus;
 
+function getDisplayStatus(mission: AuditMission): MissionStatus {
+  if (!mission.scopeValidation.valid || mission.status === 'bloquee') return 'bloquee';
+  if (mission.authorizationReview?.status === 'rejected') return 'autorisation_refusee';
+  if (mission.authorizationReview?.status !== 'approved') return 'en_attente_validation';
+  if (!isAuthorizationWindowActive(mission.authorizationStartDate, mission.authorizationEndDate)) {
+    return 'autorisation_inactive';
+  }
+  return mission.status;
+}
+
 export function MissionsDashboard({
   missions,
   loading,
@@ -22,21 +34,26 @@ export function MissionsDashboard({
 }: MissionsDashboardProps) {
   const [filter, setFilter] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 10;
 
   const counts = useMemo(() => {
     return {
       total: missions.length,
-      en_cours: missions.filter((m) => m.status === 'en_cours').length,
-      planifiee: missions.filter((m) => m.status === 'planifiee').length,
-      terminee: missions.filter((m) => m.status === 'terminee').length,
-      bloquee: missions.filter((m) => m.status === 'bloquee').length,
+      en_cours: missions.filter((m) => getDisplayStatus(m) === 'en_cours').length,
+      planifiee: missions.filter((m) => getDisplayStatus(m) === 'planifiee').length,
+      terminee: missions.filter((m) => getDisplayStatus(m) === 'terminee').length,
+      bloquee: missions.filter((m) => getDisplayStatus(m) === 'bloquee').length,
+      en_attente_validation: missions.filter((m) => getDisplayStatus(m) === 'en_attente_validation').length,
+      autorisation_refusee: missions.filter((m) => getDisplayStatus(m) === 'autorisation_refusee').length,
+      autorisation_inactive: missions.filter((m) => getDisplayStatus(m) === 'autorisation_inactive').length,
     };
   }, [missions]);
 
   const filteredMissions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return missions.filter((m) => {
-      if (filter !== 'all' && m.status !== filter) return false;
+      if (filter !== 'all' && getDisplayStatus(m) !== filter) return false;
       if (!q) return true;
       return (
         m.clientName.toLowerCase().includes(q) ||
@@ -46,6 +63,17 @@ export function MissionsDashboard({
       );
     });
   }, [missions, filter, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredMissions.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedMissions = filteredMissions.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [filter, searchQuery]);
 
   const formatDate = (iso: string) => {
     try {
@@ -60,6 +88,113 @@ export function MissionsDashboard({
       return iso;
     }
   };
+
+  const tableContent = loading ? (
+    <div className="divide-y divide-slate-100">
+      {[1, 2, 3].map((row) => (
+        <div key={row} className="px-5 py-4 flex items-center justify-between gap-4 animate-pulse">
+          <div className="h-4 bg-slate-100 rounded w-1/4" />
+          <div className="h-4 bg-slate-100 rounded w-1/3" />
+          <div className="h-4 bg-slate-100 rounded w-1/6" />
+        </div>
+      ))}
+    </div>
+  ) : filteredMissions.length === 0 ? (
+    <div className="px-6 py-14 text-center max-w-md mx-auto">
+      <div className="w-11 h-11 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center mx-auto">
+        <Shield className="w-5 h-5" />
+      </div>
+      <h2 className="mt-4 text-base font-semibold text-slate-900">
+        {missions.length === 0
+          ? 'Aucune mission d’audit enregistrée'
+          : 'Aucune mission ne correspond aux filtres'}
+      </h2>
+      <p className="mt-1.5 text-sm text-slate-600">
+        {missions.length === 0
+          ? 'Déclarez une cible, sa portée autorisée et sa preuve d’autorisation pour démarrer une reconnaissance passive ou un scan encadré.'
+          : 'Modifiez votre recherche ou réinitialisez le filtre de statut.'}
+      </p>
+      {missions.length === 0 && userRole !== 'client_readonly' && (
+        <button
+          type="button"
+          onClick={onCreateNew}
+          className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Créer une mission autorisée</span>
+        </button>
+      )}
+    </div>
+  ) : (
+    <div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+              <th className="py-3 px-4 whitespace-nowrap">Référence</th>
+              <th className="py-3 px-4">Client & Consultant</th>
+              <th className="py-3 px-4">Cible & Portée</th>
+              <th className="py-3 px-4 whitespace-nowrap">Statut</th>
+              <th className="py-3 px-4 whitespace-nowrap">Mise à jour</th>
+              <th className="py-3 px-4 text-right whitespace-nowrap">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 text-sm">
+            {paginatedMissions.map((mission) => (
+              <tr
+                key={mission.id}
+                onClick={() => onSelectMission(mission.id)}
+                className="hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <td className="py-3 px-4 font-mono text-xs font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                  {mission.refMission}
+                </td>
+                <td className="py-3 px-4">
+                  <div className="font-medium text-slate-900">{mission.clientName}</div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    {mission.consultantName} · Réf. {mission.authorizationRef}
+                  </div>
+                </td>
+                <td className="py-3 px-4">
+                  <div className="font-mono text-xs text-slate-800">{mission.targetUrl}</div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    Portée : {mission.authorizedDomains.join(', ')}
+                    {mission.exclusions.length > 0 && ` · Excl. ${mission.exclusions.join(', ')}`}
+                  </div>
+                </td>
+                <td className="py-3 px-4 whitespace-nowrap">
+                  <MissionStatusText status={getDisplayStatus(mission)} />
+                </td>
+                <td className="py-3 px-4 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                  {formatDate(mission.updatedAt)}
+                </td>
+                <td className="py-3 px-4 text-right whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectMission(mission.id);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Ouvrir</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pagination
+        currentPage={currentPage}
+        totalPages={totalPages}
+        onPageChange={setPage}
+        pageSize={PAGE_SIZE}
+        totalItems={filteredMissions.length}
+      />
+    </div>
+  );
 
   return (
     <div className="space-y-8">
@@ -123,10 +258,13 @@ export function MissionsDashboard({
           {(
             [
               { id: 'all', label: 'Toutes', count: counts.total },
+              { id: 'en_attente_validation', label: 'À valider', count: counts.en_attente_validation },
               { id: 'planifiee', label: 'Planifiées', count: counts.planifiee },
               { id: 'en_cours', label: 'En cours', count: counts.en_cours },
               { id: 'terminee', label: 'Terminées', count: counts.terminee },
               { id: 'bloquee', label: 'Bloquées', count: counts.bloquee },
+              { id: 'autorisation_refusee', label: 'Refusées', count: counts.autorisation_refusee },
+              { id: 'autorisation_inactive', label: 'Autorisation inactive', count: counts.autorisation_inactive },
             ] as const
           ).map((tab) => (
             <button
@@ -161,103 +299,7 @@ export function MissionsDashboard({
 
       {/* Missions Table / Loading / Empty State */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {loading ? (
-          <div className="divide-y divide-slate-100">
-            {[1, 2, 3].map((row) => (
-              <div key={row} className="px-5 py-4 flex items-center justify-between gap-4 animate-pulse">
-                <div className="h-4 bg-slate-100 rounded w-1/4" />
-                <div className="h-4 bg-slate-100 rounded w-1/3" />
-                <div className="h-4 bg-slate-100 rounded w-1/6" />
-              </div>
-            ))}
-          </div>
-        ) : filteredMissions.length === 0 ? (
-          <div className="px-6 py-14 text-center max-w-md mx-auto">
-            <div className="w-11 h-11 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center mx-auto">
-              <Shield className="w-5 h-5" />
-            </div>
-            <h2 className="mt-4 text-base font-semibold text-slate-900">
-              {missions.length === 0
-                ? 'Aucune mission d’audit enregistrée'
-                : 'Aucune mission ne correspond aux filtres'}
-            </h2>
-            <p className="mt-1.5 text-sm text-slate-600">
-              {missions.length === 0
-                ? 'Déclarez une cible, sa portée autorisée et sa preuve d’autorisation pour démarrer une reconnaissance passive ou un scan encadré.'
-                : 'Modifiez votre recherche ou réinitialisez le filtre de statut.'}
-            </p>
-            {missions.length === 0 && userRole !== 'client_readonly' && (
-              <button
-                type="button"
-                onClick={onCreateNew}
-                className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Créer une mission autorisée</span>
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4 whitespace-nowrap">Référence</th>
-                  <th className="py-3 px-4">Client & Consultant</th>
-                  <th className="py-3 px-4">Cible & Portée</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Statut</th>
-                  <th className="py-3 px-4 whitespace-nowrap">Mise à jour</th>
-                  <th className="py-3 px-4 text-right whitespace-nowrap">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-sm">
-                {filteredMissions.map((mission) => (
-                  <tr
-                    key={mission.id}
-                    onClick={() => onSelectMission(mission.id)}
-                    className="hover:bg-slate-50 transition-colors cursor-pointer"
-                  >
-                    <td className="py-3 px-4 font-mono text-xs font-medium text-slate-900 tabular-nums whitespace-nowrap">
-                      {mission.refMission}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900">{mission.clientName}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        {mission.consultantName} · Réf. {mission.authorizationRef}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-mono text-xs text-slate-800">{mission.targetUrl}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">
-                        Portée : {mission.authorizedDomains.join(', ')}
-                        {mission.exclusions.length > 0 && ` · Excl. ${mission.exclusions.join(', ')}`}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <MissionStatusText status={mission.status} />
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
-                      {formatDate(mission.updatedAt)}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectMission(mission.id);
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 hover:text-sky-900 cursor-pointer whitespace-nowrap"
-                      >
-                        <span>Ouvrir</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {tableContent}
       </div>
     </div>
   );

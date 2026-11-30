@@ -9,33 +9,10 @@ import type {
   UserRole,
 } from '../shared/types/audit.ts';
 import { computeAuditHash, verifyAuditChain } from './crypto.ts';
+import { canAccessMission } from './missionAccess.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.audit-data');
 const STORE_FILE = path.join(DATA_DIR, 'store.json');
-
-export const WORKSPACE_USERS: UserProfile[] = [
-  {
-    id: 'usr-consultant-01',
-    name: 'Rindra Rakoto',
-    email: 'r.rakoto@vigieaudit.mg',
-    role: 'consultant',
-    organization: 'VigieAudit Conseil',
-  },
-  {
-    id: 'usr-admin-01',
-    name: 'Mialy Andriana',
-    email: 'm.andriana@vigieaudit.mg',
-    role: 'admin',
-    organization: 'VigieAudit Conseil (RSSI)',
-  },
-  {
-    id: 'usr-client-01',
-    name: 'Hery Rasoanaivo',
-    email: 'h.rasoanaivo@client-entreprise.mg',
-    role: 'client_readonly',
-    organization: 'Client — Lecture seule',
-  },
-];
 
 interface PersistedStore {
   missions: AuditMission[];
@@ -123,8 +100,21 @@ export function listMissions(): AuditMission[] {
   return [...state.missions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+export function listMissionsForUser(user: UserProfile): AuditMission[] {
+  return listMissions().filter((mission) => canAccessMission(mission, user));
+}
+
 export function getMissionById(id: string): AuditMission | undefined {
   return state.missions.find((m) => m.id === id);
+}
+
+export function getMissionByIdForUser(id: string, user: UserProfile): AuditMission | undefined {
+  const mission = getMissionById(id);
+  return mission && canAccessMission(mission, user) ? mission : undefined;
+}
+
+export function getEncryptedProofBlob(missionId: string): string | undefined {
+  return state.encryptedProofVault[missionId];
 }
 
 export function createMissionRecord(
@@ -141,6 +131,19 @@ export function updateMissionRecord(mission: AuditMission): AuditMission {
   const idx = state.missions.findIndex((m) => m.id === mission.id);
   if (idx >= 0) {
     state.missions[idx] = mission;
+    saveStore(state);
+  }
+  return mission;
+}
+
+export function updateMissionAuthorization(
+  mission: AuditMission,
+  encryptedProofBlob: string,
+): AuditMission {
+  const idx = state.missions.findIndex((m) => m.id === mission.id);
+  if (idx >= 0) {
+    state.missions[idx] = mission;
+    state.encryptedProofVault[mission.id] = encryptedProofBlob;
     saveStore(state);
   }
   return mission;

@@ -3,11 +3,15 @@ import test from 'node:test';
 import type { AuditLogEntry, UserProfile } from '../shared/types/audit.ts';
 import {
   computeAuditHash,
+  decryptProof,
   encryptProof,
   signSessionToken,
   verifyAuditChain,
   verifySessionToken,
 } from './crypto.ts';
+
+process.env.AUDIT_ENCRYPTION_KEY = 'test-only-encryption-key-with-32-chars';
+process.env.AUDIT_SESSION_SECRET = 'test-only-session-secret-with-32chars';
 
 test('encryptProof does not expose plaintext and produces stable length metadata', () => {
   const plaintext = 'Autorisation réelle fournie par le propriétaire.';
@@ -16,6 +20,23 @@ test('encryptProof does not expose plaintext and produces stable length metadata
   assert.equal(encrypted.encryptedBlob.includes(plaintext), false);
   assert.equal(encrypted.fingerprint.startsWith('SHA256:'), true);
   assert.equal(encrypted.maskedPreview.includes(plaintext), false);
+  assert.equal(decryptProof(encrypted.encryptedBlob), plaintext);
+});
+
+test('decryptProof rejects a modified authorization proof', () => {
+  const encrypted = encryptProof('Autorisation réelle de test.');
+  const parts = encrypted.encryptedBlob.split(':');
+  const encryptedBytes = Buffer.from(parts[2]!, 'hex');
+  encryptedBytes[0] = encryptedBytes[0]! ^ 1;
+  parts[2] = encryptedBytes.toString('hex');
+  assert.throws(() => decryptProof(parts.join(':')));
+});
+
+test('proof encryption fails closed without a persistent encryption key', () => {
+  const configuredKey = process.env.AUDIT_ENCRYPTION_KEY;
+  delete process.env.AUDIT_ENCRYPTION_KEY;
+  assert.throws(() => encryptProof('Autorisation réelle de test.'), /AUDIT_ENCRYPTION_KEY/);
+  if (configuredKey) process.env.AUDIT_ENCRYPTION_KEY = configuredKey;
 });
 
 test('session tokens round-trip through HMAC verification', () => {

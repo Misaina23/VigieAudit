@@ -11,6 +11,13 @@ import type { AuditFindingSeverity, MissionStatus } from '../../shared/types/aud
 
 export function MissionStatusText({ status }: { status: MissionStatus }) {
   switch (status) {
+    case 'en_attente_validation':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 whitespace-nowrap">
+          <Clock className="w-3.5 h-3.5 shrink-0" />
+          <span>Autorisation à valider</span>
+        </span>
+      );
     case 'en_cours':
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 whitespace-nowrap">
@@ -37,6 +44,20 @@ export function MissionStatusText({ status }: { status: MissionStatus }) {
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 whitespace-nowrap">
           <Ban className="w-3.5 h-3.5 shrink-0" />
           <span>Bloquée hors portée</span>
+        </span>
+      );
+    case 'autorisation_refusee':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 whitespace-nowrap">
+          <Ban className="w-3.5 h-3.5 shrink-0" />
+          <span>Autorisation refusée</span>
+        </span>
+      );
+    case 'autorisation_inactive':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 whitespace-nowrap">
+          <Clock className="w-3.5 h-3.5 shrink-0" />
+          <span>Autorisation inactive</span>
         </span>
       );
   }

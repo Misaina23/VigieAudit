@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { AuditMission } from '../../shared/types/audit';
+import { includeSafetyBoundaries } from '../../shared/safetyPolicy';
 
 function escapeHtml(value: string): string {
   return value
@@ -72,6 +73,7 @@ export function exportMissionPdf(mission: AuditMission): void {
     `Portée autorisée : ${mission.authorizedDomains.join(', ')}`,
     `Exclusions : ${mission.exclusions.length > 0 ? mission.exclusions.join(', ') : 'Aucune'}`,
     `Référence d'autorisation : ${mission.authorizationRef}`,
+    `Période autorisée (UTC) : ${mission.authorizationStartDate ?? 'non renseignée'} au ${mission.authorizationEndDate ?? 'non renseignée'}`,
     `Empreinte preuve chiffrée : ${mission.proofEncryptedFingerprint}`,
     `Date du test : ${formatDateFr(mission.updatedAt)}`,
   ];
@@ -99,6 +101,14 @@ export function exportMissionPdf(mission: AuditMission): void {
       y += 1.5;
       ai.keyPriorities.forEach((p, idx) => {
         addWrappedText(`${idx + 1}. ${p}`, 9.5, false, [51, 65, 85]);
+        y += 1;
+      });
+    }
+    if (ai.verificationPlan?.length) {
+      addWrappedText('Plan de vérification non destructif (exécution manuelle) :', 10, true);
+      y += 1.5;
+      ai.verificationPlan.forEach((step, idx) => {
+        addWrappedText(`${idx + 1}. ${step}`, 9.5, false, [51, 65, 85]);
         y += 1;
       });
     }
@@ -164,6 +174,13 @@ export function exportMissionPdf(mission: AuditMission): void {
     false,
     [100, 116, 139],
   );
+  y += 2;
+  addWrappedText(
+    includeSafetyBoundaries(mission.aiInterpretation?.complianceNote ?? ''),
+    8.5,
+    false,
+    [100, 116, 139],
+  );
 
   doc.save(`${mission.refMission}-${mission.targetHostname}-rapport.pdf`);
 }
@@ -214,12 +231,18 @@ export function exportMissionWordDoc(mission: AuditMission): void {
       <tr><td style="padding:6px;border:1px solid #cbd5e1;"><strong>Portée autorisée</strong></td><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(mission.authorizedDomains.join(', '))}</td></tr>
       <tr><td style="padding:6px;border:1px solid #cbd5e1;"><strong>Exclusions</strong></td><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(mission.exclusions.join(', ') || 'Aucune')}</td></tr>
       <tr><td style="padding:6px;border:1px solid #cbd5e1;"><strong>Référence d'autorisation</strong></td><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(mission.authorizationRef)} (${escapeHtml(mission.proofEncryptedFingerprint)})</td></tr>
+      <tr><td style="padding:6px;border:1px solid #cbd5e1;"><strong>Période autorisée (UTC)</strong></td><td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(mission.authorizationStartDate ?? 'Non renseignée')} – ${escapeHtml(mission.authorizationEndDate ?? 'Non renseignée')}</td></tr>
     </table>
     <h2>2. Résumé exécutif</h2>
     <p>${ai ? escapeHtml(ai.executiveSummary) : 'Interprétation IA non encore générée.'}</p>
     ${
       ai && ai.keyPriorities.length > 0
         ? `<h3>Priorités d'action</h3><ol>${ai.keyPriorities.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ol>`
+        : ''
+    }
+    ${
+      ai?.verificationPlan?.length
+        ? `<h3>Plan de vérification non destructif (exécution manuelle)</h3><ol>${ai.verificationPlan.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ol><p>Ces suggestions ne sont pas exécutées par l’application. Respectez la période, la portée et les exclusions validées.</p>`
         : ''
     }
     <h2>3. Détails techniques et recommandations défensives</h2>
@@ -234,6 +257,7 @@ export function exportMissionWordDoc(mission: AuditMission): void {
       <tbody>${findingsHtml || '<tr><td colspan="3" style="padding:8px;border:1px solid #cbd5e1;">Aucun constat enregistré.</td></tr>'}</tbody>
     </table>
     <hr style="margin-top:24px;"/>
+    <p style="font-size:11px;color:#64748b;">${escapeHtml(includeSafetyBoundaries(ai?.complianceNote ?? ''))}</p>
     <p style="font-size:11px;color:#64748b;">Note légale : Document généré dans le cadre d'un audit autorisé. Processus et formulaires de consentement à valider par un juriste au regard de la législation malgache applicable à la cybersécurité et à la protection des données.</p>
   </body>
   </html>`;

@@ -24,24 +24,39 @@ export function MissionCreationView({
   const [authorizationRigor, setAuthorizationRigor] =
     useState<AuthorizationRigor>('signed_document');
   const [authorizationRef, setAuthorizationRef] = useState('');
+  const [authorizationStartDate, setAuthorizationStartDate] = useState('');
+  const [authorizationEndDate, setAuthorizationEndDate] = useState('');
   const [proofText, setProofText] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [attestedCompliance, setAttestedCompliance] = useState(false);
+  const [confirmationText, setConfirmationText] = useState('');
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 1024 * 1024) {
+      setErrorMsg('Le fichier texte dépasse la limite de 1 Mio.');
+      e.target.value = '';
+      return;
+    }
+    if (!(file.type.startsWith('text/') || /\.(txt|md|eml)$/i.test(file.name))) {
+      setErrorMsg('Seuls les fichiers texte .txt, .md ou .eml sont lus. Pour un PDF, collez manuellement le passage pertinent.');
+      e.target.value = '';
+      return;
+    }
     setUploadedFileName(file.name);
-    if (file.type.startsWith('text/') || file.name.endsWith('.md') || file.name.endsWith('.json')) {
+    try {
       const content = await file.text();
-      setProofText(
-        `[Fichier joint : ${file.name} · ${file.size} octets]\n${content.slice(0, 4000)}`,
-      );
-    } else {
-      setProofText(
-        `Document signé joint : ${file.name} (${file.type || 'document binaire'}, ${file.size} octets, horodatage ${new Date().toISOString()}).`,
-      );
+      if (!content.trim()) {
+        setErrorMsg('Le fichier ne contient aucun texte exploitable comme preuve.');
+        return;
+      }
+      setProofText(content);
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg('Impossible de lire ce fichier texte.');
     }
   };
 
@@ -59,6 +74,17 @@ export function MissionCreationView({
       .map((s) => s.trim())
       .filter(Boolean);
 
+    if (!attestedCompliance) {
+      setErrorMsg('Vous devez confirmer disposer d’une autorisation explicite valide.');
+      setSubmitting(false);
+      return;
+    }
+    if (confirmationText.trim().toUpperCase() !== 'CONFIRMER') {
+      setErrorMsg('Tapez CONFIRMER pour valider la création de la mission.');
+      setSubmitting(false);
+      return;
+    }
+
     try {
       const res = await apiFetch('/api/missions', {
         method: 'POST',
@@ -74,6 +100,8 @@ export function MissionCreationView({
           exclusions,
           authorizationRigor,
           authorizationRef,
+          authorizationStartDate,
+          authorizationEndDate,
           proofText,
         }),
       });
@@ -222,7 +250,7 @@ export function MissionCreationView({
                 2. Preuve d’autorisation explicite
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Journalisée de manière immuable et chiffrée côté serveur avant stockage.
+                La preuve est chiffrée côté serveur et reste à examiner. La sélection « document signé » ne valide pas l’authenticité de sa signature.
               </p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 shrink-0">
@@ -263,17 +291,44 @@ export function MissionCreationView({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <label className="block text-xs font-medium text-slate-700">
+              Début de validité de l’autorisation *
+              <input
+                required
+                type="date"
+                value={authorizationStartDate}
+                onChange={(event) => setAuthorizationStartDate(event.target.value)}
+                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-700">
+              Fin de validité de l’autorisation *
+              <input
+                required
+                type="date"
+                min={authorizationStartDate || undefined}
+                value={authorizationEndDate}
+                onChange={(event) => setAuthorizationEndDate(event.target.value)}
+                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+              />
+            </label>
+            <p className="md:col-span-2 text-xs text-slate-500">
+              Les dates doivent correspondre au document signé. Les actions seront bloquées avant le début et après la fin de cette période (jours inclus, selon la date UTC).
+            </p>
+          </div>
+
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label htmlFor="proofText" className="block text-xs font-medium text-slate-700">
-                Contenu de l’autorisation ou extrait du document *
+                Texte réel de l’autorisation ou extrait à examiner *
               </label>
               <label className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:text-sky-900 cursor-pointer">
                 <Upload className="w-3.5 h-3.5" />
-                <span>Importer un fichier (PDF, TXT, MD)</span>
+                <span>Lire un fichier texte (TXT, MD, EML)</span>
                 <input
                   type="file"
-                  accept=".pdf,.txt,.md,.json,.eml"
+                  accept=".txt,.md,.eml,text/*"
                   onChange={handleFileUpload}
                   className="sr-only"
                 />
@@ -293,8 +348,49 @@ export function MissionCreationView({
               rows={4}
               value={proofText}
               onChange={(e) => setProofText(e.target.value)}
-              placeholder="Collez ici l’email d’autorisation du propriétaire, la référence du contrat signé ou l’attestation sur l’honneur…"
+              placeholder="Collez le texte réel de l’email, du mandat signé ou de l’attestation. Le vérificateur doit comparer ce contenu à la portée déclarée…"
               className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+            />
+          </div>
+        </div>
+
+        {/* Section 3: Confirmation explicite ("CONFIRMER") */}
+        <div className="p-6 space-y-5 bg-slate-50/40 rounded-xl border border-slate-200">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-sky-700 shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Soumission pour examen manuel
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                Cette confirmation horodatée soumet la mission à un administrateur. La preuve devra être examinée manuellement avant toute reconnaissance, import de résultats, analyse IA ou export.
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={attestedCompliance}
+              onChange={(e) => setAttestedCompliance(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-sky-600"
+            />
+            <span>
+              Je confirme disposer d’une autorisation explicite valide ({authorizationRef || 'référence non renseignée'}) couvrant exclusivement cette portée.
+            </span>
+          </label>
+
+          <div>
+            <label htmlFor="confirmPhrase" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Tapez <span className="font-mono font-semibold">CONFIRMER</span> pour soumettre la demande :
+            </label>
+            <input
+              id="confirmPhrase"
+              value={confirmationText}
+              onChange={(e) => setConfirmationText(e.target.value)}
+              placeholder="CONFIRMER"
+              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600"
+              disabled={submitting}
             />
           </div>
         </div>
@@ -314,7 +410,7 @@ export function MissionCreationView({
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
           >
             <ShieldCheck className="w-4 h-4" />
-            <span>{submitting ? 'Vérification en cours…' : 'Valider la portée et créer'}</span>
+            <span>{submitting ? 'Vérification de portée en cours…' : 'Soumettre à l’examen manuel'}</span>
           </button>
         </div>
       </form>

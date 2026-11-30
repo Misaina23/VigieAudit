@@ -6,31 +6,35 @@ import type {
   AuditMission,
   AuthorizationRigor,
   RawScanFinding,
-  ScanExecution,
-  ScanProfileId,
   UserProfile,
   UserRole,
 } from '../shared/types/audit.ts';
 import {
+  isAuthorizationWindowActive,
+  isAuthorizationWindowExpired,
+  isAuthorizationWindowUpcoming,
+  validateAuthorizationWindow,
+} from '../shared/authorizationWindow.ts';
+import {
+  assertSecuritySecretsConfigured,
+  decryptProof,
   encryptProof,
-  signSessionToken,
   verifySessionToken,
 } from './crypto.ts';
 import { validateTargetScope } from './scopeValidator.ts';
 import { runPassiveRecon } from './passiveRecon.ts';
-import {
-  SCAN_PROFILES,
-  checkLocalScannerBinaries,
-  parseRawToolOutput,
-} from './reportParser.ts';
+import { parseRawToolOutput } from './reportParser.ts';
 import { interpretAuditFindingsWithAi } from './aiInterpreter.ts';
 import {
-  WORKSPACE_USERS,
   appendAuditLog,
   createMissionRecord,
   getAuditLogs,
+  getEncryptedProofBlob,
   getMissionById,
+  getMissionByIdForUser,
   listMissions,
+  listMissionsForUser,
+  updateMissionAuthorization,
   updateMissionRecord,
   verifyLedgerIntegrity,
 } from './store.ts';
@@ -38,8 +42,6 @@ import {
 interface AuthenticatedRequest extends Request {
   user?: UserProfile;
 }
-
-const activeScanControllers = new Map<string, AbortController>();
 
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
@@ -69,7 +71,62 @@ function requireRole(allowedRoles: UserRole[]) {
   };
 }
 
+function requireApprovedAuthorization(
+  mission: AuditMission,
+  actor: UserProfile,
+  action: string,
+  res: Response,
+): boolean {
+  if (mission.authorizationReview?.status === 'approved') {
+    if (isAuthorizationWindowActive(mission.authorizationStartDate, mission.authorizationEndDate)) return true;
+
+    const hasInvalidDates = Boolean(validateAuthorizationWindow(
+      mission.authorizationStartDate ?? '',
+      mission.authorizationEndDate ?? '',
+    ));
+    const windowStatus = hasInvalidDates
+      ? 'invalid'
+      : isAuthorizationWindowExpired(mission.authorizationEndDate)
+        ? 'expired'
+        : isAuthorizationWindowUpcoming(mission.authorizationStartDate)
+          ? 'not_started'
+          : 'invalid';
+    appendAuditLog({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: `${action}_REJECTED_AUTHORIZATION_WINDOW`,
+      missionId: mission.id,
+      target: mission.targetUrl,
+      authorizationRef: mission.authorizationRef,
+      details: `Action refusée : fenêtre d’autorisation inactive (${windowStatus}).`,
+    });
+    res.status(403).json({
+      error: windowStatus === 'expired'
+        ? 'Autorisation expirée. Soumettez une preuve et une période de validité à jour pour examen.'
+        : windowStatus === 'not_started'
+          ? 'La période autorisée n’a pas encore commencé.'
+          : 'Période de validité absente ou invalide. Soumettez les dates exactes indiquées sur la preuve pour examen.',
+    });
+    return false;
+  }
+
+  appendAuditLog({
+    actorName: actor.name,
+    actorRole: actor.role,
+    action: `${action}_REJECTED_AUTHORIZATION_PENDING`,
+    missionId: mission.id,
+    target: mission.targetUrl,
+    authorizationRef: mission.authorizationRef,
+    details: 'Action refusée : la preuve d’autorisation n’a pas encore été validée manuellement.',
+  });
+  res.status(403).json({
+    error: 'Action refusée : un administrateur doit examiner et valider manuellement la preuve d’autorisation.',
+  });
+  return false;
+}
+
 async function startServer() {
+  assertSecuritySecretsConfigured();
   const app = express();
 
   const allowedOrigins = new Set(
@@ -84,7 +141,7 @@ async function startServer() {
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
       res.setHeader('Vary', 'Origin');
     }
 
@@ -99,37 +156,32 @@ async function startServer() {
 
   // 1. Auth & Workspace Roles
   app.get('/api/auth/profiles', (_req, res) => {
-    res.json({ profiles: WORKSPACE_USERS });
+    res.status(503).json({ error: 'Authentification réelle non configurée ; accès refusé.' });
   });
 
-  app.post('/api/auth/session', (req, res) => {
-    const { userId } = req.body as { userId?: string };
-    const profile = WORKSPACE_USERS.find((u) => u.id === userId) ?? WORKSPACE_USERS[0];
-    const token = signSessionToken(profile);
-
-    appendAuditLog({
-      actorName: profile.name,
-      actorRole: profile.role,
-      action: 'SESSION_OPENED',
-      target: profile.email,
-      details: `Ouverture de session avec le rôle ${profile.role}.`,
-    });
-
-    res.json({ token, user: profile });
+  app.post('/api/auth/session', (_req, res) => {
+    res.status(503).json({ error: 'Authentification réelle non configurée ; aucune session créée.' });
   });
 
   // 2. Scan Profiles & Tool Availability
-  app.get('/api/scan-profiles', requireAuth, async (_req, res) => {
-    const availability = await checkLocalScannerBinaries();
+  app.get('/api/scan-profiles', requireAuth, (_req, res) => {
     res.json({
-      profiles: Object.values(SCAN_PROFILES),
-      toolAvailability: availability,
+      profiles: [],
+      scanExecutionAvailable: false,
     });
   });
 
   // 3. Missions List & Detail
-  app.get('/api/missions', requireAuth, (_req, res) => {
-    res.json({ missions: listMissions() });
+  app.get('/api/missions', requireAuth, (req: AuthenticatedRequest, res) => {
+    res.json({ missions: listMissionsForUser(req.user!) });
+  });
+
+  app.use('/api/missions/:id', requireAuth, (req: AuthenticatedRequest, res, next) => {
+    if (!req.user || !getMissionByIdForUser(String(req.params.id), req.user)) {
+      res.status(404).json({ error: 'Mission introuvable.' });
+      return;
+    }
+    next();
   });
 
   app.get('/api/missions/:id', requireAuth, (req, res) => {
@@ -157,6 +209,8 @@ async function startServer() {
           exclusions?: string[];
           authorizationRigor?: AuthorizationRigor;
           authorizationRef?: string;
+          authorizationStartDate?: string;
+          authorizationEndDate?: string;
           proofText?: string;
         };
 
@@ -164,6 +218,12 @@ async function startServer() {
         const consultantName = (body.consultantName || actor.name).trim();
         const targetUrl = (body.targetUrl || '').trim();
         const authorizationRef = (body.authorizationRef || '').trim();
+        const authorizationStartDate = typeof body.authorizationStartDate === 'string'
+          ? body.authorizationStartDate.trim()
+          : '';
+        const authorizationEndDate = typeof body.authorizationEndDate === 'string'
+          ? body.authorizationEndDate.trim()
+          : '';
         const proofText = (body.proofText || '').trim();
         const authorizationRigor: AuthorizationRigor =
           body.authorizationRigor === 'signed_document' ||
@@ -179,10 +239,11 @@ async function startServer() {
           ? body.exclusions.map((e) => e.trim()).filter(Boolean)
           : [];
 
-        if (!clientName || !targetUrl || !authorizationRef || !proofText || authorizedDomains.length === 0) {
+        const dateError = validateAuthorizationWindow(authorizationStartDate, authorizationEndDate);
+        if (!clientName || !targetUrl || !authorizationRef || !proofText || authorizedDomains.length === 0 || dateError) {
           res.status(400).json({
-            error:
-              'Tous les champs obligatoires doivent être renseignés (client, URL cible, portée autorisée, référence et preuve d’autorisation).',
+            error: dateError ||
+              'Tous les champs obligatoires doivent être renseignés (client, URL cible, portée autorisée, référence, période de validité et preuve d’autorisation).',
           });
           return;
         }
@@ -203,6 +264,8 @@ async function startServer() {
         const mission: AuditMission = {
           id: missionId,
           refMission,
+          createdByUserId: actor.id,
+          clientOrganization: clientName,
           clientName,
           consultantName,
           targetUrl,
@@ -211,10 +274,13 @@ async function startServer() {
           exclusions,
           authorizationRigor,
           authorizationRef,
+          authorizationStartDate,
+          authorizationEndDate,
           proofSummary: encrypted.maskedPreview,
           proofEncryptedFingerprint: encrypted.fingerprint,
           scopeValidation,
-          status: scopeValidation.valid ? 'planifiee' : 'bloquee',
+          status: scopeValidation.valid ? 'en_attente_validation' : 'bloquee',
+          authorizationReview: { status: 'pending' },
           createdAt: now,
           updatedAt: now,
           scans: [],
@@ -226,11 +292,13 @@ async function startServer() {
         appendAuditLog({
           actorName: actor.name,
           actorRole: actor.role,
-          action: scopeValidation.valid ? 'MISSION_AUTHORIZED' : 'MISSION_SCOPE_BLOCKED',
+          action: scopeValidation.valid
+            ? 'MISSION_AUTHORIZATION_PENDING_REVIEW'
+            : 'MISSION_SCOPE_BLOCKED',
           missionId: mission.id,
           target: targetUrl,
           authorizationRef,
-          details: `${scopeValidation.reason} · Preuve chiffrée (${encrypted.fingerprint}).`,
+          details: `${scopeValidation.reason} · Validité UTC ${authorizationStartDate} à ${authorizationEndDate} · Preuve chiffrée (${encrypted.fingerprint}).`,
         });
 
         res.status(201).json({ mission });
@@ -239,6 +307,316 @@ async function startServer() {
           error: err instanceof Error ? err.message : 'Erreur interne lors de la création de mission.',
         });
       }
+    },
+  );
+
+  app.patch(
+    '/api/missions/:id/authorization',
+    requireAuth,
+    requireRole(['admin', 'consultant']),
+    async (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+
+      if (
+        mission.status !== 'bloquee' &&
+        mission.status !== 'autorisation_refusee' &&
+        isAuthorizationWindowActive(mission.authorizationStartDate, mission.authorizationEndDate) &&
+        mission.scopeValidation.valid
+      ) {
+        res.status(409).json({ error: 'Cette action est réservée aux missions bloquées, refusées ou dont la période autorisée est inactive.' });
+        return;
+      }
+
+      if (mission.scans.some((scan) => scan.status === 'running')) {
+        res.status(409).json({ error: 'La portée ne peut pas être modifiée pendant un scan.' });
+        return;
+      }
+
+      const body = req.body as {
+        targetUrl?: string;
+        authorizedDomains?: unknown;
+        exclusions?: unknown;
+        authorizationRigor?: AuthorizationRigor;
+        authorizationRef?: string;
+        authorizationStartDate?: string;
+        authorizationEndDate?: string;
+        proofText?: string;
+        confirmationText?: string;
+        attestedCompliance?: boolean;
+      };
+      const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
+      const authorizationRef =
+        typeof body.authorizationRef === 'string' ? body.authorizationRef.trim() : '';
+      const authorizationStartDate =
+        typeof body.authorizationStartDate === 'string' ? body.authorizationStartDate.trim() : '';
+      const authorizationEndDate =
+        typeof body.authorizationEndDate === 'string' ? body.authorizationEndDate.trim() : '';
+      const proofText = typeof body.proofText === 'string' ? body.proofText.trim() : '';
+      const authorizedDomains = Array.isArray(body.authorizedDomains)
+        ? body.authorizedDomains.filter((value): value is string => typeof value === 'string').map((value) => value.trim()).filter(Boolean)
+        : [];
+      const exclusions = Array.isArray(body.exclusions)
+        ? body.exclusions.filter((value): value is string => typeof value === 'string').map((value) => value.trim()).filter(Boolean)
+        : [];
+      const authorizationRigor: AuthorizationRigor =
+        body.authorizationRigor === 'signed_document' ||
+        body.authorizationRigor === 'owner_email' ||
+        body.authorizationRigor === 'honor_attestation'
+          ? body.authorizationRigor
+          : mission.authorizationRigor;
+      const dateError = validateAuthorizationWindow(authorizationStartDate, authorizationEndDate);
+
+      if (
+        !targetUrl ||
+        !authorizationRef ||
+        !proofText ||
+        authorizedDomains.length === 0 ||
+        dateError ||
+        body.confirmationText?.trim().toUpperCase() !== 'CONFIRMER' ||
+        body.attestedCompliance !== true
+      ) {
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'MISSION_AUTHORIZATION_UPDATE_REJECTED',
+          missionId: mission.id,
+          target: targetUrl || mission.targetUrl,
+          authorizationRef: authorizationRef || mission.authorizationRef,
+          details: 'Correction refusée : informations obligatoires, attestation ou confirmation explicite manquante.',
+        });
+        res.status(400).json({
+          error: dateError || 'Renseignez la cible, la portée, la période de validité, la preuve et la référence, cochez l’attestation et saisissez CONFIRMER.',
+        });
+        return;
+      }
+
+      const scopeValidation = await validateTargetScope(targetUrl, authorizedDomains, exclusions);
+      const encrypted = encryptProof(proofText);
+      const scopeChanged =
+        targetUrl !== mission.targetUrl ||
+        authorizationStartDate !== mission.authorizationStartDate ||
+        authorizationEndDate !== mission.authorizationEndDate ||
+        JSON.stringify(authorizedDomains) !== JSON.stringify(mission.authorizedDomains) ||
+        JSON.stringify(exclusions) !== JSON.stringify(mission.exclusions);
+      let targetHostname: string;
+      try {
+        targetHostname = new URL(targetUrl).hostname;
+      } catch {
+        targetHostname = targetUrl;
+      }
+
+      mission.targetUrl = targetUrl;
+      mission.targetHostname = targetHostname;
+      mission.authorizedDomains = authorizedDomains;
+      mission.exclusions = exclusions;
+      mission.authorizationRigor = authorizationRigor;
+      mission.authorizationRef = authorizationRef;
+      mission.authorizationStartDate = authorizationStartDate;
+      mission.authorizationEndDate = authorizationEndDate;
+      mission.proofSummary = encrypted.maskedPreview;
+      mission.proofEncryptedFingerprint = encrypted.fingerprint;
+      mission.scopeValidation = scopeValidation;
+      mission.status = scopeValidation.valid ? 'en_attente_validation' : 'bloquee';
+      mission.authorizationReview = { status: 'pending' };
+      mission.updatedAt = new Date().toISOString();
+      if (scopeChanged) {
+        mission.passiveRecon = undefined;
+        mission.rawImportedFindings = [];
+        mission.aiInterpretation = undefined;
+      }
+
+      updateMissionAuthorization(mission, encrypted.encryptedBlob);
+      appendAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: scopeValidation.valid
+          ? 'MISSION_AUTHORIZATION_RESUBMITTED_FOR_REVIEW'
+          : 'MISSION_SCOPE_BLOCKED',
+        missionId: mission.id,
+        target: mission.targetUrl,
+        authorizationRef,
+        details: `Portée et période ${authorizationStartDate}–${authorizationEndDate} modifiées. ${scopeValidation.reason} · Preuve rechiffrée (${encrypted.fingerprint}).${scopeChanged ? ' Les résultats associés à l’ancienne portée ou période ont été retirés.' : ''}`,
+      });
+
+      res.json({
+        mission,
+        error: scopeValidation.valid ? undefined : scopeValidation.reason,
+      });
+    },
+  );
+
+  app.get(
+    '/api/missions/:id/authorization-proof',
+    requireAuth,
+    requireRole(['admin']),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+      if (mission.scopeValidation.valid === false || mission.status === 'bloquee') {
+        res.status(409).json({ error: 'Corrigez la portée avant de vérifier la preuve.' });
+        return;
+      }
+      if (
+        mission.authorizationReview?.status === 'approved' ||
+        mission.authorizationReview?.status === 'rejected'
+      ) {
+        res.status(409).json({ error: 'Cette preuve a déjà été examinée. Pour la soumettre à nouveau, remplacez-la.' });
+        return;
+      }
+
+      const encryptedProof = getEncryptedProofBlob(mission.id);
+      if (!encryptedProof) {
+        res.status(404).json({ error: 'Preuve chiffrée introuvable.' });
+        return;
+      }
+
+      try {
+        const proofText = decryptProof(encryptedProof);
+        mission.authorizationReview = {
+          ...(mission.authorizationReview ?? { status: 'pending' }),
+          proofViewedBy: actor.id,
+          proofViewedAt: new Date().toISOString(),
+        };
+        mission.status = 'en_attente_validation';
+        mission.updatedAt = new Date().toISOString();
+        updateMissionRecord(mission);
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'MISSION_AUTHORIZATION_PROOF_VIEWED',
+          missionId: mission.id,
+          target: mission.targetUrl,
+          authorizationRef: mission.authorizationRef,
+          details: `Preuve déchiffrée pour examen manuel (${mission.proofEncryptedFingerprint}).`,
+        });
+        res.json({ mission, proofText });
+      } catch (error) {
+        res.status(500).json({
+          error: error instanceof Error
+            ? `Impossible de déchiffrer la preuve : ${error.message}`
+            : 'Impossible de déchiffrer la preuve.',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/api/missions/:id/authorization-review',
+    requireAuth,
+    requireRole(['admin']),
+    async (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+
+      const body = req.body as {
+        decision?: unknown;
+        reviewNote?: unknown;
+        confirmationText?: unknown;
+      };
+      const decision = body.decision === 'approve' || body.decision === 'reject'
+        ? body.decision
+        : null;
+      const reviewNote = typeof body.reviewNote === 'string' ? body.reviewNote.trim() : '';
+      if (
+        !decision ||
+        !reviewNote ||
+        reviewNote.length > 2000 ||
+        body.confirmationText !== 'CONFIRMER' ||
+        mission.authorizationReview?.proofViewedBy !== actor.id
+      ) {
+        res.status(400).json({
+          error: 'Consultez la preuve, renseignez le motif et saisissez CONFIRMER avant de valider la décision.',
+        });
+        return;
+      }
+      if (mission.authorizationReview.status === 'approved' || mission.authorizationReview.status === 'rejected') {
+        res.status(409).json({ error: 'Cette preuve a déjà fait l’objet d’une décision.' });
+        return;
+      }
+
+      if (decision === 'approve') {
+        const dateError = validateAuthorizationWindow(
+          mission.authorizationStartDate ?? '',
+          mission.authorizationEndDate ?? '',
+        );
+        if (dateError || isAuthorizationWindowExpired(mission.authorizationEndDate)) {
+          const error = dateError || 'La période de validité est déjà expirée. Mettez à jour la preuve et les dates avant approbation.';
+          appendAuditLog({
+            actorName: actor.name,
+            actorRole: actor.role,
+            action: 'MISSION_AUTHORIZATION_APPROVAL_BLOCKED_BY_DATES',
+            missionId: mission.id,
+            target: mission.targetUrl,
+            authorizationRef: mission.authorizationRef,
+            details: error,
+          });
+          res.status(409).json({ mission, error });
+          return;
+        }
+
+        const scopeValidation = await validateTargetScope(
+          mission.targetUrl,
+          mission.authorizedDomains,
+          mission.exclusions,
+        );
+        mission.scopeValidation = scopeValidation;
+        if (!scopeValidation.valid) {
+          mission.status = 'bloquee';
+          mission.authorizationReview = { status: 'pending' };
+          mission.updatedAt = new Date().toISOString();
+          updateMissionRecord(mission);
+          appendAuditLog({
+            actorName: actor.name,
+            actorRole: actor.role,
+            action: 'MISSION_AUTHORIZATION_APPROVAL_BLOCKED',
+            missionId: mission.id,
+            target: mission.targetUrl,
+            authorizationRef: mission.authorizationRef,
+            details: `Approbation refusée par le contrôle de portée : ${scopeValidation.reason}`,
+          });
+          res.status(409).json({ mission, error: scopeValidation.reason });
+          return;
+        }
+      }
+
+      const reviewedAt = new Date().toISOString();
+      mission.authorizationReview = {
+        status: decision === 'approve' ? 'approved' : 'rejected',
+        proofViewedBy: actor.id,
+        proofViewedAt: mission.authorizationReview.proofViewedAt,
+        reviewerId: actor.id,
+        reviewerName: actor.name,
+        reviewedAt,
+        reviewNote,
+      };
+      mission.status = decision === 'approve' ? 'planifiee' : 'autorisation_refusee';
+      mission.updatedAt = reviewedAt;
+      updateMissionRecord(mission);
+      appendAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: decision === 'approve'
+          ? 'MISSION_AUTHORIZATION_APPROVED'
+          : 'MISSION_AUTHORIZATION_REJECTED',
+        missionId: mission.id,
+        target: mission.targetUrl,
+        authorizationRef: mission.authorizationRef,
+        details: `Décision manuelle : ${decision === 'approve' ? 'preuve acceptée' : 'preuve refusée'}. Motif : ${reviewNote}`,
+      });
+      res.json({ mission });
     },
   );
 
@@ -254,6 +632,7 @@ async function startServer() {
         res.status(404).json({ error: 'Mission introuvable.' });
         return;
       }
+      if (!requireApprovedAuthorization(mission, actor, 'PASSIVE_RECON', res)) return;
 
       const scopeCheck = await validateTargetScope(
         mission.targetUrl,
@@ -315,213 +694,32 @@ async function startServer() {
     },
   );
 
-  // 6. Start Controlled Scan (Module 4.3 — Requires Explicit Confirmation "CONFIRMER")
+  // Active scans remain disabled until a real isolated scanner runtime is configured.
   app.post(
     '/api/missions/:id/scans',
     requireAuth,
     requireRole(['admin', 'consultant']),
-    async (req: AuthenticatedRequest, res) => {
+    (req: AuthenticatedRequest, res) => {
       const actor = req.user!;
       const mission = getMissionById(String(req.params.id));
       if (!mission) {
         res.status(404).json({ error: 'Mission introuvable.' });
         return;
       }
-
-      const { profileId, rateLimitRps, confirmationText, attestedCompliance } = req.body as {
-        profileId?: ScanProfileId;
-        rateLimitRps?: number;
-        confirmationText?: string;
-        attestedCompliance?: boolean;
-      };
-
-      if (!profileId || !(profileId in SCAN_PROFILES)) {
-        res.status(400).json({ error: 'Profil de scan non reconnu ou non autorisé.' });
-        return;
-      }
-
-      if (confirmationText?.trim().toUpperCase() !== 'CONFIRMER' || attestedCompliance !== true) {
-        appendAuditLog({
-          actorName: actor.name,
-          actorRole: actor.role,
-          action: 'SCAN_REJECTED_NO_CONFIRMATION',
-          missionId: mission.id,
-          target: mission.targetUrl,
-          authorizationRef: mission.authorizationRef,
-          details: `Tentative de lancement du profil ${profileId} sans confirmation explicite « CONFIRMER ».`,
-        });
-        res.status(400).json({
-          error:
-            'Confirmation explicite obligatoire : veuillez cocher l’attestation et saisir exactement « CONFIRMER ».',
-        });
-        return;
-      }
-
-      // Re-verify scope right before execution
-      const scopeCheck = await validateTargetScope(
-        mission.targetUrl,
-        mission.authorizedDomains,
-        mission.exclusions,
-      );
-      if (!scopeCheck.valid) {
-        mission.scopeValidation = scopeCheck;
-        mission.status = 'bloquee';
-        mission.updatedAt = new Date().toISOString();
-        updateMissionRecord(mission);
-
-        appendAuditLog({
-          actorName: actor.name,
-          actorRole: actor.role,
-          action: 'OUT_OF_SCOPE_BLOCKED',
-          missionId: mission.id,
-          target: mission.targetUrl,
-          authorizationRef: mission.authorizationRef,
-          details: scopeCheck.reason,
-        });
-        res.status(403).json({ error: scopeCheck.reason });
-        return;
-      }
-
-      const profile = SCAN_PROFILES[profileId];
-      const clampedRps = Math.max(
-        1,
-        Math.min(profile.maxRateLimitRps, Number(rateLimitRps) || profile.defaultRateLimitRps),
-      );
-      const confirmationTimestamp = new Date().toISOString();
-      const scanId = `scn-${crypto.randomUUID().slice(0, 8)}`;
-      const containerSandboxId = `sandbox-${crypto.randomUUID().slice(0, 12)}`;
-      const toolAvailability = await checkLocalScannerBinaries();
-
-      const scan: ScanExecution = {
-        id: scanId,
-        profileId,
-        profileLabel: profile.label,
-        status: 'running',
-        startedAt: confirmationTimestamp,
-        confirmedBy: actor.name,
-        confirmationTimestamp,
-        rateLimitRps: clampedRps,
-        progress: 12,
-        currentStep: 'Initialisation du conteneur isolé et vérification de portée',
-        containerSandboxId,
-        toolAvailability,
-        findings: [],
-        rawOutputSummary: '',
-      };
-
-      mission.scans.unshift(scan);
-      mission.status = 'en_cours';
-      mission.updatedAt = confirmationTimestamp;
-      updateMissionRecord(mission);
+      if (!requireApprovedAuthorization(mission, actor, 'ACTIVE_SCAN', res)) return;
 
       appendAuditLog({
         actorName: actor.name,
         actorRole: actor.role,
-        action: 'SCAN_CONFIRMED_AND_STARTED',
+        action: 'ACTIVE_SCAN_REJECTED_NOT_CONFIGURED',
         missionId: mission.id,
         target: mission.targetUrl,
         authorizationRef: mission.authorizationRef,
-        details: `Profil "${profile.label}" confirmé (CONFIRMER) · Débit max ${clampedRps} req/s · Sandbox ${containerSandboxId}.`,
+        details: 'Aucun moteur de scan actif isolé n’est configuré ; aucune requête de scan n’a été envoyée.',
       });
-
-      const controller = new AbortController();
-      activeScanControllers.set(scanId, controller);
-
-      // Run orchestrated stages asynchronously so Kill Switch can interrupt at any moment
-      (async () => {
-        const sleepInterruptible = (ms: number) =>
-          new Promise<void>((resolve, reject) => {
-            if (controller.signal.aborted) {
-              reject(new Error('ABORTED'));
-              return;
-            }
-            const t = setTimeout(() => {
-              controller.signal.removeEventListener('abort', onAbort);
-              resolve();
-            }, ms);
-            const onAbort = () => {
-              clearTimeout(t);
-              reject(new Error('ABORTED'));
-            };
-            controller.signal.addEventListener('abort', onAbort, { once: true });
-          });
-
-        try {
-          await sleepInterruptible(850);
-          scan.progress = 38;
-          scan.currentStep = 'Collecte passive DNS, certificat TLS et en-têtes HTTP';
-          updateMissionRecord(mission);
-
-          const { result, findings } = await runPassiveRecon(
-            mission.targetUrl,
-            mission.authorizedDomains,
-            mission.exclusions,
-          );
-          if (controller.signal.aborted) throw new Error('ABORTED');
-
-          mission.passiveRecon = result;
-          scan.progress = 68;
-          scan.currentStep =
-            profileId === 'passive_deep'
-              ? 'Normalisation des observations passives'
-              : 'Vérification des wrappers de scan actif en sandbox isolée';
-          updateMissionRecord(mission);
-
-          await sleepInterruptible(900);
-          if (controller.signal.aborted) throw new Error('ABORTED');
-
-          const activeNotes: string[] = [];
-          if (profileId !== 'passive_deep') {
-            if (!toolAvailability.nmap && !toolAvailability.owaspZap && !toolAvailability.nikto) {
-              activeNotes.push(
-                'Environnement sandbox léger : les binaires externes (Nmap, OWASP ZAP, Nikto, testssl.sh) ne sont pas installés dans ce conteneur applicatif. Les contrôles passifs en direct ont été exécutés ; importez uniquement des sorties JSON/XML réelles de vos scanners.',
-              );
-            } else {
-              activeNotes.push(
-                `Binaires détectés : Nmap=${toolAvailability.nmap}, ZAP=${toolAvailability.owaspZap}, Nikto=${toolAvailability.nikto}.`,
-              );
-            }
-          }
-
-          scan.findings = findings;
-          scan.progress = 100;
-          scan.status = 'completed';
-          scan.finishedAt = new Date().toISOString();
-          scan.currentStep = 'Terminé — conteneur sandbox détruit';
-          scan.rawOutputSummary = [
-            `Cible : ${mission.targetUrl}`,
-            `Profil : ${profile.label} (${clampedRps} req/s max)`,
-            `Observations passives en direct : ${findings.length}`,
-            ...activeNotes,
-          ].join('\n');
-
-          const nonPassive = mission.rawImportedFindings.filter((f) => f.sourceTool !== 'passive_recon');
-          mission.rawImportedFindings = [...findings, ...nonPassive];
-          mission.updatedAt = scan.finishedAt;
-          updateMissionRecord(mission);
-
-          appendAuditLog({
-            actorName: actor.name,
-            actorRole: actor.role,
-            action: 'SCAN_COMPLETED',
-            missionId: mission.id,
-            target: mission.targetUrl,
-            authorizationRef: mission.authorizationRef,
-            details: `Scan ${scanId} terminé (${findings.length} observation(s)). Sandbox ${containerSandboxId} nettoyée.`,
-          });
-        } catch {
-          if (scan.status !== 'aborted') {
-            scan.status = 'aborted';
-            scan.finishedAt = new Date().toISOString();
-            scan.currentStep = 'Interrompu par arrêt d’urgence';
-            updateMissionRecord(mission);
-          }
-        } finally {
-          activeScanControllers.delete(scanId);
-        }
-      })();
-
-      res.status(202).json({ scan, mission });
+      res.status(503).json({
+        error: 'Moteur de scan actif isolé non configuré. Aucun scan n’a été lancé. Importez un rapport réel obtenu séparément avec autorisation.',
+      });
     },
   );
 
@@ -544,29 +742,9 @@ async function startServer() {
         return;
       }
 
-      const controller = activeScanControllers.get(scan.id);
-      if (controller) {
-        controller.abort();
-        activeScanControllers.delete(scan.id);
-      }
-
-      scan.status = 'aborted';
-      scan.finishedAt = new Date().toISOString();
-      scan.currentStep = 'Arrêt d’urgence déclenché — processus interrompu';
-      mission.updatedAt = scan.finishedAt;
-      updateMissionRecord(mission);
-
-      appendAuditLog({
-        actorName: actor.name,
-        actorRole: actor.role,
-        action: 'KILL_SWITCH_TRIGGERED',
-        missionId: mission.id,
-        target: mission.targetUrl,
-        authorizationRef: mission.authorizationRef,
-        details: `Arrêt d’urgence activé sur le scan ${scan.id} par ${actor.name}.`,
+      res.status(503).json({
+        error: 'Aucun processus de scan contrôlé n’est actuellement actif ; l’historique n’a pas été modifié.',
       });
-
-      res.json({ mission, scan });
     },
   );
 
@@ -582,6 +760,7 @@ async function startServer() {
         res.status(404).json({ error: 'Mission introuvable.' });
         return;
       }
+      if (!requireApprovedAuthorization(mission, actor, 'RAW_RESULTS_IMPORT', res)) return;
 
       try {
         const { rawContent, sourceTool } = req.body as {
@@ -630,6 +809,7 @@ async function startServer() {
         res.status(404).json({ error: 'Mission introuvable.' });
         return;
       }
+      if (!requireApprovedAuthorization(mission, actor, 'AI_INTERPRETATION', res)) return;
 
       try {
         const interpretation = await interpretAuditFindingsWithAi(
@@ -660,7 +840,7 @@ async function startServer() {
   );
 
   // 10. Audit Log Export & Integrity Verification
-  app.get('/api/audit-logs', requireAuth, (_req, res) => {
+  app.get('/api/audit-logs', requireAuth, requireRole(['admin']), (_req, res) => {
     res.json({
       logs: getAuditLogs(),
       verification: verifyLedgerIntegrity(),
@@ -674,6 +854,7 @@ async function startServer() {
       res.status(404).json({ error: 'Mission introuvable.' });
       return;
     }
+    if (!requireApprovedAuthorization(mission, actor, 'REPORT_EXPORT', res)) return;
     const { format } = req.body as { format?: string };
     appendAuditLog({
       actorName: actor.name,

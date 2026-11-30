@@ -1,6 +1,5 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  AlertOctagon,
   ArrowLeft,
   CheckCircle2,
   Download,
@@ -22,6 +21,8 @@ import type {
   ScanProfileId,
   UserRole,
 } from '../../shared/types/audit';
+import { includeSafetyBoundaries } from '../../shared/safetyPolicy';
+import { isAuthorizationWindowActive } from '../../shared/authorizationWindow';
 import {
   exportMissionJsonArchive,
   exportMissionPdf,
@@ -29,6 +30,7 @@ import {
 } from '../utils/reportGenerator';
 import { apiFetch } from '../lib/api';
 import { MissionStatusText, SeverityText } from './StatusIndicator';
+import { Pagination } from './Pagination';
 
 interface MissionWorkspaceProps {
   mission: AuditMission;
@@ -39,6 +41,17 @@ interface MissionWorkspaceProps {
 }
 
 type WorkspaceTab = 'scope' | 'passive' | 'active' | 'ai_report';
+
+function classifySecurityFinding(finding: RawScanFinding): string {
+  const content = `${finding.title} ${finding.category} ${finding.evidence}`.toLowerCase();
+  if (/(sql|sqli|database).*(injection)|(injection).*(sql|database)/.test(content)) return 'Injection SQL';
+  if (/(cross.site|xss|script injection)/.test(content)) return 'XSS';
+  if (/(command|os|shell).*(injection)|(injection).*(command|os|shell)/.test(content)) return 'Injection système';
+  if (/(ldap|xpath|template).*(injection)|(injection).*(ldap|xpath|template)/.test(content)) return 'Autre injection';
+  if (/(access control|authorization|authorisation|idor|privilege|permission)/.test(content)) return 'Contrôle d’accès';
+  if (/(path traversal|directory traversal)/.test(content)) return 'Traversée de chemin';
+  return 'Autre constat';
+}
 
 export function MissionWorkspace({
   mission,
@@ -62,10 +75,50 @@ export function MissionWorkspace({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [authorizationProof, setAuthorizationProof] = useState<string | null>(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewConfirmation, setReviewConfirmation] = useState('');
+  const [reviewAttested, setReviewAttested] = useState(false);
+  const [blockedEditOpen, setBlockedEditOpen] = useState(false);
+  const [editTargetUrl, setEditTargetUrl] = useState(mission.targetUrl);
+  const [editAuthorizedDomains, setEditAuthorizedDomains] = useState(mission.authorizedDomains.join('\n'));
+  const [editExclusions, setEditExclusions] = useState(mission.exclusions.join('\n'));
+  const [editAuthorizationRef, setEditAuthorizationRef] = useState(mission.authorizationRef);
+  const [editAuthorizationStartDate, setEditAuthorizationStartDate] = useState(mission.authorizationStartDate ?? '');
+  const [editAuthorizationEndDate, setEditAuthorizationEndDate] = useState(mission.authorizationEndDate ?? '');
+  const [editProofText, setEditProofText] = useState('');
+  const [editAuthorizationRigor, setEditAuthorizationRigor] = useState(mission.authorizationRigor);
+  const [editAttested, setEditAttested] = useState(false);
+  const [editConfirmation, setEditConfirmation] = useState('');
+  const [rawFindingsPage, setRawFindingsPage] = useState(1);
+  const rawFindingsPageSize = 10;
 
   const isReadOnly = userRole === 'client_readonly';
   const isBlocked = !mission.scopeValidation.valid || mission.status === 'bloquee';
+  const reviewStatus = mission.authorizationReview?.status ?? 'pending';
+  const authorizationWindowActive = isAuthorizationWindowActive(
+    mission.authorizationStartDate,
+    mission.authorizationEndDate,
+  );
+  const authorizationWindowInactive = reviewStatus === 'approved' && !authorizationWindowActive;
+  const isAuthorizationApproved = reviewStatus === 'approved' && authorizationWindowActive;
+  const displayedStatus = !mission.scopeValidation.valid || mission.status === 'bloquee'
+    ? 'bloquee'
+    : reviewStatus === 'rejected'
+      ? 'autorisation_refusee'
+      : authorizationWindowInactive
+        ? 'autorisation_inactive'
+      : !isAuthorizationApproved
+        ? 'en_attente_validation'
+        : mission.status;
+  const canEditAuthorization = isBlocked || reviewStatus === 'rejected' || authorizationWindowInactive;
   const runningScan = mission.scans.find((s) => s.status === 'running');
+  const rawFindingsPages = Math.max(1, Math.ceil(mission.rawImportedFindings.length / rawFindingsPageSize));
+  const currentRawFindingsPage = Math.min(rawFindingsPage, rawFindingsPages);
+  const paginatedRawFindings = mission.rawImportedFindings.slice(
+    (currentRawFindingsPage - 1) * rawFindingsPageSize,
+    currentRawFindingsPage * rawFindingsPageSize,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -221,6 +274,7 @@ export function MissionWorkspace({
         importedCount?: number;
         error?: string;
       };
+
       if (!res.ok || !data.mission) {
         setErrorMsg(data.error || 'Impossible d’importer les résultats bruts.');
       } else {
@@ -231,6 +285,53 @@ export function MissionWorkspace({
       }
     } catch {
       setErrorMsg('Erreur réseau lors de l’import brut.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const updateBlockedMission = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusyAction('authorization_update');
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const authorizedDomains = editAuthorizedDomains.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean);
+    const exclusions = editExclusions.split(/[\n,]+/).map((value) => value.trim()).filter(Boolean);
+    try {
+      const response = await apiFetch(`/api/missions/${mission.id}/authorization`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          targetUrl: editTargetUrl,
+          authorizedDomains,
+          exclusions,
+          authorizationRef: editAuthorizationRef,
+          authorizationStartDate: editAuthorizationStartDate,
+          authorizationEndDate: editAuthorizationEndDate,
+          proofText: editProofText,
+          authorizationRigor: editAuthorizationRigor,
+          attestedCompliance: editAttested,
+          confirmationText: editConfirmation,
+        }),
+      });
+      const data = (await response.json()) as { mission?: AuditMission; error?: string };
+      if (data.mission) onMissionUpdated(data.mission);
+      if (!response.ok || !data.mission) {
+        setErrorMsg(data.error || 'Impossible de corriger la portée.');
+        return;
+      }
+      setBlockedEditOpen(false);
+      setEditProofText('');
+      setEditAttested(false);
+      setEditConfirmation('');
+      setSuccessMsg(data.mission.scopeValidation.valid
+        ? 'Portée corrigée. La nouvelle preuve est en attente d’examen manuel ; aucune action d’audit n’a été exécutée.'
+        : `La correction est enregistrée, mais la mission reste bloquée : ${data.mission.scopeValidation.reason}`);
+    } catch {
+      setErrorMsg('Erreur réseau pendant la correction de la portée.');
     } finally {
       setBusyAction(null);
     }
@@ -260,12 +361,8 @@ export function MissionWorkspace({
   };
 
   const logReportExport = async (format: 'pdf' | 'word' | 'json') => {
-    if (format === 'pdf') exportMissionPdf(mission);
-    if (format === 'word') exportMissionWordDoc(mission);
-    if (format === 'json') exportMissionJsonArchive(mission);
-
     try {
-      await apiFetch(`/api/missions/${mission.id}/report-exported`, {
+      const response = await apiFetch(`/api/missions/${mission.id}/report-exported`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -273,14 +370,84 @@ export function MissionWorkspace({
         },
         body: JSON.stringify({ format }),
       });
+      const data = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        setErrorMsg(data.error || 'Export refusé par le serveur.');
+        return;
+      }
+      if (format === 'pdf') exportMissionPdf(mission);
+      if (format === 'word') exportMissionWordDoc(mission);
+      if (format === 'json') exportMissionJsonArchive(mission);
     } catch {
-      // non-blocking log call
+      setErrorMsg('Export annulé : impossible de vérifier la validation de l’autorisation auprès du serveur.');
+    }
+  };
+
+  const viewAuthorizationProof = async () => {
+    setBusyAction('authorization_proof');
+    setErrorMsg(null);
+    try {
+      const response = await apiFetch(`/api/missions/${mission.id}/authorization-proof`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await response.json()) as {
+        mission?: AuditMission;
+        proofText?: string;
+        error?: string;
+      };
+      if (!response.ok || !data.mission || typeof data.proofText !== 'string') {
+        setErrorMsg(data.error || 'Impossible de consulter la preuve.');
+        return;
+      }
+      onMissionUpdated(data.mission);
+      setAuthorizationProof(data.proofText);
+    } catch {
+      setErrorMsg('Erreur réseau pendant la consultation de la preuve.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const submitAuthorizationReview = async (decision: 'approve' | 'reject') => {
+    setBusyAction('authorization_review');
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const response = await apiFetch(`/api/missions/${mission.id}/authorization-review`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          decision,
+          reviewNote,
+          confirmationText: reviewConfirmation,
+        }),
+      });
+      const data = (await response.json()) as { mission?: AuditMission; error?: string };
+      if (data.mission) onMissionUpdated(data.mission);
+      if (!response.ok || !data.mission) {
+        setErrorMsg(data.error || 'La décision de validation a échoué.');
+        return;
+      }
+      setAuthorizationProof(null);
+      setReviewNote('');
+      setReviewConfirmation('');
+      setReviewAttested(false);
+      setSuccessMsg(decision === 'approve'
+        ? 'Autorisation vérifiée manuellement. Les actions restent soumises aux contrôles de portée.'
+        : 'Autorisation refusée ; la mission reste bloquée.');
+    } catch {
+      setErrorMsg('Erreur réseau pendant la validation manuelle.');
+    } finally {
+      setBusyAction(null);
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Header & Kill Switch Banner */}
+      {/* Mission header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <button
@@ -295,7 +462,7 @@ export function MissionWorkspace({
             <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
               {mission.clientName}
             </h1>
-            <MissionStatusText status={mission.status} />
+            <MissionStatusText status={displayedStatus} />
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
             <span className="font-mono text-slate-700">{mission.refMission}</span>
@@ -304,33 +471,169 @@ export function MissionWorkspace({
             <span aria-hidden="true">·</span>
             <span>Autorisation : {mission.authorizationRef}</span>
             <span aria-hidden="true">·</span>
+            <span>Valide du {mission.authorizationStartDate || '—'} au {mission.authorizationEndDate || '—'} (UTC)</span>
+            <span aria-hidden="true">·</span>
             <span>Consultant : {mission.consultantName}</span>
           </div>
         </div>
 
-        {runningScan && !isReadOnly && (
-          <button
-            type="button"
-            onClick={() => void triggerKillSwitch(runningScan.id)}
-            disabled={busyAction === 'kill'}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <AlertOctagon className="w-4 h-4" />
-            <span>Arrêt d’urgence (Kill Switch)</span>
-          </button>
-        )}
       </div>
 
       {/* Out-of-scope blocking notice */}
-      {isBlocked && (
+      {canEditAuthorization && (
         <div
           role="alert"
           className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3 text-red-900"
         >
           <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <div className="text-sm font-semibold">
+              {reviewStatus === 'rejected'
+                ? 'Autorisation refusée après examen manuel'
+                : authorizationWindowInactive
+                  ? 'Autorisation inactive pour la date du jour'
+                  : 'Mission bloquée par le contrôle de portée'}
+            </div>
+            <p className="text-xs mt-1">
+              {reviewStatus === 'rejected'
+                ? mission.authorizationReview?.reviewNote
+                : authorizationWindowInactive
+                  ? 'Les actions d’audit sont automatiquement bloquées en dehors des dates validées. Corrigez la période à partir du document signé pour demander un nouvel examen.'
+                  : mission.scopeValidation.reason}
+            </p>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditTargetUrl(mission.targetUrl);
+                  setEditAuthorizedDomains(mission.authorizedDomains.join('\n'));
+                  setEditExclusions(mission.exclusions.join('\n'));
+                  setEditAuthorizationRef(mission.authorizationRef);
+                  setEditAuthorizationStartDate(mission.authorizationStartDate ?? '');
+                  setEditAuthorizationEndDate(mission.authorizationEndDate ?? '');
+                  setEditAuthorizationRigor(mission.authorizationRigor);
+                  setEditProofText('');
+                  setEditAttested(false);
+                  setEditConfirmation('');
+                  setBlockedEditOpen(true);
+                }}
+                className="mt-3 inline-flex items-center gap-2 rounded-lg bg-red-900 px-3 py-2 text-xs font-semibold text-white hover:bg-red-800"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                {reviewStatus === 'rejected' || authorizationWindowInactive
+                  ? 'Mettre à jour l’autorisation et demander un nouvel examen'
+                  : 'Corriger la portée et confirmer'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {mission.scopeValidation.valid && reviewStatus !== 'approved' && (
+        <section className="space-y-4 rounded-xl border border-amber-300 bg-amber-50 p-5 text-amber-950">
           <div>
-            <div className="text-sm font-semibold">Mission bloquée par le contrôle de portée</div>
-            <p className="text-xs mt-1">{mission.scopeValidation.reason}</p>
+            <h2 className="text-sm font-semibold">
+              {reviewStatus === 'rejected'
+                ? 'Autorisation refusée après examen manuel'
+                : 'Autorisation en attente de vérification manuelle'}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed">
+              {reviewStatus === 'rejected'
+                ? 'Aucune action d’audit n’est autorisée. Remplacez la preuve ou corrigez la portée pour soumettre une nouvelle demande.'
+                : 'La déclaration, la référence et la preuve chiffrée ont été enregistrées, mais cela ne vérifie pas l’authenticité d’une signature. Aucune reconnaissance, import de résultats, analyse IA ou export n’est autorisé avant la décision d’un administrateur.'}
+            </p>
+          </div>
+          {mission.authorizationReview?.reviewerName && (
+            <p className="text-xs">
+              Dernière décision par {mission.authorizationReview.reviewerName} : {mission.authorizationReview.reviewNote}
+            </p>
+          )}
+          {userRole === 'admin' && reviewStatus === 'pending' && (
+            <div className="space-y-3 rounded-lg border border-amber-200 bg-white p-4">
+              {authorizationProof === null ? (
+                <button
+                  type="button"
+                  disabled={busyAction === 'authorization_proof'}
+                  onClick={() => void viewAuthorizationProof()}
+                  className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  {busyAction === 'authorization_proof' ? 'Chargement sécurisé…' : 'Consulter la preuve chiffrée'}
+                </button>
+              ) : (
+                <div>
+                  <div className="mb-1 text-xs font-medium text-slate-700">
+                    Preuve déchiffrée · empreinte {mission.proofEncryptedFingerprint}
+                  </div>
+                  <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
+                    {authorizationProof}
+                  </pre>
+                </div>
+              )}
+              {authorizationProof !== null && (
+                <>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Conclusion et motif de l’examen *
+                    <textarea
+                      required
+                      rows={3}
+                      value={reviewNote}
+                      onChange={(event) => setReviewNote(event.target.value)}
+                      placeholder="Vérifiez l’émetteur, la signature, les dates de validité, la cible et la portée autorisée. N’inscrivez pas de données personnelles dans le motif."
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <label className="flex items-start gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={reviewAttested}
+                      onChange={(event) => setReviewAttested(event.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>J’ai examiné la preuve et vérifié la correspondance avec la portée déclarée. Cette décision humaine ne constitue pas une vérification cryptographique de la signature.</span>
+                  </label>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Tapez CONFIRMER pour enregistrer la décision
+                    <input
+                      required
+                      value={reviewConfirmation}
+                      onChange={(event) => setReviewConfirmation(event.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
+                    />
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={!reviewAttested || !reviewNote.trim() || reviewConfirmation !== 'CONFIRMER' || busyAction === 'authorization_review'}
+                      onClick={() => void submitAuthorizationReview('approve')}
+                      className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      Approuver l’autorisation
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!reviewAttested || !reviewNote.trim() || reviewConfirmation !== 'CONFIRMER' || busyAction === 'authorization_review'}
+                      onClick={() => void submitAuthorizationReview('reject')}
+                      className="rounded-lg bg-red-800 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      Refuser l’autorisation
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {isAuthorizationApproved && mission.authorizationReview && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
+          Autorisation examinée par {mission.authorizationReview.reviewerName} le{' '}
+          {mission.authorizationReview.reviewedAt
+            ? new Date(mission.authorizationReview.reviewedAt).toLocaleString('fr-FR')
+            : 'date non disponible'}
+          . Motif : {mission.authorizationReview.reviewNote}
+          <div className="mt-1">
+            Cette décision est une revue humaine; l’application ne vérifie pas cryptographiquement la signature.
           </div>
         </div>
       )}
@@ -439,7 +742,7 @@ export function MissionWorkspace({
             {!isReadOnly && (
               <button
                 type="button"
-                disabled={isBlocked || busyAction === 'passive'}
+                disabled={isBlocked || !isAuthorizationApproved || busyAction === 'passive'}
                 onClick={() => void runPassive()}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -453,6 +756,26 @@ export function MissionWorkspace({
                 </span>
               </button>
             )}
+          </div>
+
+          {!isAuthorizationApproved && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+              Reconnaissance désactivée jusqu’à l’examen manuel de la preuve par un administrateur.
+            </div>
+          )}
+
+          <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-950">
+            <div className="font-semibold">
+              Accessibilité HTTP :{' '}
+              {mission.passiveRecon?.http.statusCode
+                ? `réponse reçue (HTTP ${mission.passiveRecon.http.statusCode})`
+                : mission.passiveRecon?.http.error
+                  ? 'échec de connexion observé'
+                  : 'non vérifiée'}
+            </div>
+            <p className="mt-1 text-xs text-sky-900">
+              Cela indique uniquement si une réponse HTTP a été observée depuis le serveur d’audit. Ce n’est pas un test de connexion authentifiée, de droits utilisateur ou d’accès aux fonctions privées.
+            </p>
           </div>
 
           {mission.passiveRecon ? (
@@ -573,106 +896,35 @@ export function MissionWorkspace({
       {/* TAB 3: Active Scan Orchestrator & Raw Imports */}
       {activeTab === 'active' && (
         <div className="space-y-6">
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950">
+            <div className="font-semibold">Scans actifs non disponibles dans cette version</div>
+            <p className="mt-1 text-xs leading-relaxed">
+              Aucun moteur isolé Nmap/ZAP/Nikto n’est configuré : aucun scan d’injection n’est exécuté ici. Importez un rapport réel obtenu avec l’autorisation requise. L’absence de résultat importé signifie « non évalué », jamais « vulnérabilité absente ».
+            </p>
+            <p className="mt-2 text-xs leading-relaxed">
+              Les rapports importés sont analysés à des fins défensives uniquement : aucun payload d’injection SQL/XSS/commande, contournement actif d’authentification, scan intrusif en production, maintien d’accès clandestin ou évasion de détection ne sera fourni.
+            </p>
+          </div>
+
           {/* Running Scan Monitor with Kill Switch */}
           {runningScan && (
             <div className="bg-white border border-sky-200 rounded-xl p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <div className="text-sm font-semibold text-slate-900">
-                    Exécution en cours : {runningScan.profileLabel}
+                    Exécution signalée en cours : {runningScan.profileLabel}
                   </div>
                   <div className="text-xs text-slate-600 mt-0.5 font-mono">
-                    {runningScan.currentStep} · Sandbox {runningScan.containerSandboxId} · {runningScan.rateLimitRps} req/s max
+                    Ancien état enregistré : le processus de scan n’est pas disponible dans cette version.
                   </div>
                 </div>
-                {!isReadOnly && (
-                  <button
-                    type="button"
-                    onClick={() => void triggerKillSwitch(runningScan.id)}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer shrink-0"
-                  >
-                    <AlertOctagon className="w-4 h-4" />
-                    <span>Arrêt d’urgence</span>
-                  </button>
-                )}
-              </div>
-              <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-                <div
-                  className="bg-sky-600 h-full transition-all duration-300"
-                  style={{ width: `${runningScan.progress}%` }}
-                />
               </div>
             </div>
           )}
 
-          {/* Profile Selection */}
           {!isReadOnly && (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Profils de scan encadrés (validation serveur)
-                </h2>
-                <p className="mt-1 text-xs text-slate-600">
-                  Aucune commande arbitraire n’est acceptée. Chaque lancement exige un récapitulatif et la confirmation « CONFIRMER ».
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {profiles.map((p) => {
-                  const selected = p.id === selectedProfileId;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => handleSelectProfile(p)}
-                      className={`text-left p-4 rounded-xl border transition-colors cursor-pointer ${
-                        selected
-                          ? 'border-sky-600 bg-sky-50/40'
-                          : 'border-slate-200 bg-white hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="text-sm font-semibold text-slate-900">{p.label}</div>
-                      <div className="mt-1.5 text-xs text-slate-500">
-                        Risque : <span className="font-medium text-slate-800">{p.riskLevel}</span> ·{' '}
-                        <span className="font-mono tabular-nums">{p.estimatedDuration}</span>
-                      </div>
-                      <p className="mt-2 text-xs text-slate-600 leading-relaxed">{p.description}</p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {selectedProfile && (
-                <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-center gap-4">
-                    <label htmlFor="rpsInput" className="text-xs font-medium text-slate-700 whitespace-nowrap">
-                      Limitation de débit (req/s) :
-                    </label>
-                    <input
-                      id="rpsInput"
-                      type="range"
-                      min={1}
-                      max={selectedProfile.maxRateLimitRps}
-                      value={rateLimitRps}
-                      onChange={(e) => setRateLimitRps(Number(e.target.value))}
-                      className="w-36 accent-slate-900"
-                    />
-                    <span className="text-xs font-mono tabular-nums font-semibold text-slate-900">
-                      {rateLimitRps} req/s
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={isBlocked || Boolean(runningScan)}
-                    onClick={() => setConfirmModalOpen(true)}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Play className="w-4 h-4" />
-                    <span>Préparer le lancement</span>
-                  </button>
-                </div>
-              )}
+            <div className="rounded-xl border border-slate-200 bg-white p-5 text-xs text-slate-700">
+              L’exécution active est désactivée. La reconnaissance DNS/TLS/HTTP passive est disponible dans l’onglet précédent ; pour les injections et autres tests, importez le rapport complet d’un scanner réel utilisé dans le périmètre autorisé.
             </div>
           )}
 
@@ -685,7 +937,7 @@ export function MissionWorkspace({
                     Import de résultats bruts (Nmap, OWASP ZAP, Nikto, testssl.sh)
                   </h2>
                   <p className="mt-1 text-xs text-slate-600">
-                    Importez une sortie JSON ou XML issue de vos conteneurs scanners pour normalisation et interprétation IA.
+                    Importez une sortie JSON ou XML issue d’un outil réellement exécuté. La provenance du fichier n’est pas vérifiée par l’application : confirmez vous-même l’outil, la cible et l’autorisation avant l’import.
                   </p>
                 </div>
 
@@ -722,7 +974,7 @@ export function MissionWorkspace({
               <div className="flex justify-end">
                 <button
                   type="button"
-                  disabled={!rawImportText.trim() || busyAction === 'import'}
+                  disabled={!isAuthorizationApproved || !rawImportText.trim() || busyAction === 'import'}
                   onClick={() => void importRawResults()}
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                 >
@@ -736,23 +988,21 @@ export function MissionWorkspace({
           {/* Scan Execution History */}
           {mission.scans.length > 0 && (
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-              <h3 className="text-sm font-semibold text-slate-900">Historique des exécutions</h3>
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                Ces anciennes entrées ne prouvent pas qu’un scanner a réellement été exécuté. Leur provenance n’est pas vérifiée.
+              </div>
+              <h3 className="text-sm font-semibold text-slate-900">Anciennes entrées de scan — non vérifiées</h3>
               <div className="divide-y divide-slate-200">
                 {mission.scans.map((s) => (
                   <div key={s.id} className="py-3 space-y-1">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-slate-900">{s.profileLabel}</span>
-                      <span className="font-mono text-slate-600">
-                        {s.status === 'completed'
-                          ? 'Terminé'
-                          : s.status === 'aborted'
-                            ? 'Interrompu (Kill Switch)'
-                            : 'En cours'}{' '}
-                        · {s.rateLimitRps} req/s
+                      <span className="font-medium text-amber-800">
+                        Statut historique non vérifié
                       </span>
                     </div>
                     <div className="text-xs text-slate-500">
-                      Confirmé par {s.confirmedBy} le{' '}
+                      Confirmation déclarée par {s.confirmedBy} le{' '}
                       <span className="font-mono tabular-nums">{s.confirmationTimestamp}</span>
                     </div>
                     {s.rawOutputSummary && (
@@ -785,7 +1035,7 @@ export function MissionWorkspace({
               {!isReadOnly && (
                 <button
                   type="button"
-                  disabled={mission.rawImportedFindings.length === 0 || busyAction === 'ai'}
+                  disabled={!isAuthorizationApproved || mission.rawImportedFindings.length === 0 || busyAction === 'ai'}
                   onClick={() => void runAiInterpretation()}
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                 >
@@ -802,8 +1052,9 @@ export function MissionWorkspace({
 
               <button
                 type="button"
+                disabled={!isAuthorizationApproved}
                 onClick={() => void logReportExport('pdf')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>PDF</span>
@@ -811,8 +1062,9 @@ export function MissionWorkspace({
 
               <button
                 type="button"
+                disabled={!isAuthorizationApproved}
                 onClick={() => void logReportExport('word')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>Word (.doc)</span>
@@ -820,8 +1072,9 @@ export function MissionWorkspace({
 
               <button
                 type="button"
+                disabled={!isAuthorizationApproved}
                 onClick={() => void logReportExport('json')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 <FileCode2 className="w-3.5 h-3.5" />
                 <span>Archive JSON</span>
@@ -861,6 +1114,24 @@ export function MissionWorkspace({
                         <li key={idx}>{p}</li>
                       ))}
                     </ol>
+                  </div>
+                )}
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
+                  {includeSafetyBoundaries(mission.aiInterpretation.complianceNote)}
+                </div>
+                {(mission.aiInterpretation.verificationPlan?.length ?? 0) > 0 && (
+                  <div className="pt-3 border-t border-slate-100">
+                    <div className="text-xs font-semibold text-slate-900 mb-2">
+                      Vérifications recommandées — à réaliser manuellement
+                    </div>
+                    <ol className="list-decimal list-inside space-y-1.5 text-sm text-slate-700">
+                      {mission.aiInterpretation.verificationPlan?.map((step, idx) => (
+                        <li key={idx}>{step}</li>
+                      ))}
+                    </ol>
+                    <p className="mt-2 text-xs text-slate-500">
+                      Ces suggestions ne sont pas exécutées par l’application. Respectez la période, la portée et les exclusions validées.
+                    </p>
                   </div>
                 )}
               </div>
@@ -918,6 +1189,14 @@ export function MissionWorkspace({
                 <h3 className="text-sm font-semibold text-slate-900">
                   Annexe technique : observations brutes normalisées ({mission.rawImportedFindings.length})
                 </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Injections identifiées dans les rapports importés :{' '}
+                  {mission.rawImportedFindings.filter((finding) =>
+                    finding.sourceTool !== 'passive_recon' &&
+                    classifySecurityFinding(finding).includes('Injection'),
+                  ).length}
+                  . Sans rapport réel, ce contrôle reste non évalué.
+                </p>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
@@ -925,16 +1204,18 @@ export function MissionWorkspace({
                     <tr className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
                       <th className="py-2.5 px-4">ID</th>
                       <th className="py-2.5 px-4">Source</th>
+                      <th className="py-2.5 px-4">Famille</th>
                       <th className="py-2.5 px-4">Constat</th>
                       <th className="py-2.5 px-4">Cible / Port</th>
                       <th className="py-2.5 px-4">Preuve technique</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {mission.rawImportedFindings.map((r) => (
+                    {paginatedRawFindings.map((r) => (
                       <tr key={r.id}>
                         <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">{r.id}</td>
                         <td className="py-2.5 px-4 font-mono text-slate-700 whitespace-nowrap">{r.sourceTool}</td>
+                        <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{classifySecurityFinding(r)}</td>
                         <td className="py-2.5 px-4 font-medium text-slate-900">{r.title}</td>
                         <td className="py-2.5 px-4 font-mono text-slate-600 whitespace-nowrap">{r.portOrPath}</td>
                         <td className="py-2.5 px-4 text-slate-600">{r.evidence}</td>
@@ -943,8 +1224,165 @@ export function MissionWorkspace({
                   </tbody>
                 </table>
               </div>
+              <div className="px-4 pb-4">
+                <Pagination
+                  currentPage={currentRawFindingsPage}
+                  totalPages={rawFindingsPages}
+                  onPageChange={setRawFindingsPage}
+                  pageSize={rawFindingsPageSize}
+                  totalItems={mission.rawImportedFindings.length}
+                />
+              </div>
             </div>
           )}
+        </div>
+      )}
+
+      {blockedEditOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="blocked-edit-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <form
+            onSubmit={(event) => void updateBlockedMission(event)}
+            className="max-h-[90vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
+              <div>
+                <h2 id="blocked-edit-title" className="text-base font-semibold text-slate-900">
+                  Corriger la portée et confirmer
+                </h2>
+                <p className="mt-1 text-xs text-slate-600">
+                  Le serveur revérifie le domaine, les exclusions et les IP résolues. Une correction invalide reste bloquée. La preuve actuelle n’est pas récupérable : fournissez à nouveau la preuve réelle.
+                </p>
+              </div>
+            </div>
+
+            <label className="block text-xs font-medium text-slate-700">
+              URL cible *
+              <input
+                required
+                value={editTargetUrl}
+                onChange={(event) => setEditTargetUrl(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
+              />
+            </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Domaines autorisés *
+                <textarea
+                  required
+                  rows={3}
+                  value={editAuthorizedDomains}
+                  onChange={(event) => setEditAuthorizedDomains(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Exclusions
+                <textarea
+                  rows={3}
+                  value={editExclusions}
+                  onChange={(event) => setEditExclusions(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
+                />
+              </label>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Référence d’autorisation *
+                <input
+                  required
+                  value={editAuthorizationRef}
+                  onChange={(event) => setEditAuthorizationRef(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Type de preuve *
+                <select
+                  value={editAuthorizationRigor}
+                  onChange={(event) => setEditAuthorizationRigor(event.target.value as AuditMission['authorizationRigor'])}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                >
+                  <option value="signed_document">Document signé</option>
+                  <option value="owner_email">Email du propriétaire</option>
+                  <option value="honor_attestation">Attestation sur l’honneur</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Début de validité *
+                <input
+                  required
+                  type="date"
+                  value={editAuthorizationStartDate}
+                  onChange={(event) => setEditAuthorizationStartDate(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="block text-xs font-medium text-slate-700">
+                Fin de validité *
+                <input
+                  required
+                  type="date"
+                  min={editAuthorizationStartDate || undefined}
+                  value={editAuthorizationEndDate}
+                  onChange={(event) => setEditAuthorizationEndDate(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+            </div>
+            <label className="block text-xs font-medium text-slate-700">
+              Preuve d’autorisation actuelle *
+              <textarea
+                required
+                rows={4}
+                value={editProofText}
+                onChange={(event) => setEditProofText(event.target.value)}
+                placeholder="Collez le texte réel de l’autorisation couvrant la portée corrigée."
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="flex items-start gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={editAttested}
+                onChange={(event) => setEditAttested(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>Je confirme que cette autorisation couvre la cible et la portée ci-dessus.</span>
+            </label>
+            <label className="block text-xs font-medium text-slate-700">
+              Tapez CONFIRMER *
+              <input
+                required
+                value={editConfirmation}
+                onChange={(event) => setEditConfirmation(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-sm"
+              />
+            </label>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setBlockedEditOpen(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={!editAttested || editConfirmation.trim().toUpperCase() !== 'CONFIRMER' || busyAction === 'authorization_update'}
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {busyAction === 'authorization_update' ? 'Vérification…' : 'Enregistrer et revalider'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

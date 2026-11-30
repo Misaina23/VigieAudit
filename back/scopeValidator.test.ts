@@ -16,6 +16,23 @@ test('rejects loopback and private targets', async () => {
   const privateIp = await validateTargetScope('https://192.168.1.20', ['192.168.1.20'], []);
   assert.equal(privateIp.valid, false);
   assert.match(privateIp.reason, /privée|réservée|SAV/);
+
+  const mappedLoopback = await validateTargetScope(
+    'https://[::ffff:7f00:1]',
+    ['::ffff:7f00:1'],
+    [],
+  );
+  assert.equal(mappedLoopback.valid, false);
+});
+
+test('rejects credentials embedded in target URLs', async () => {
+  const result = await validateTargetScope(
+    'https://user:password@approved.example.org',
+    ['approved.example.org'],
+    [],
+  );
+  assert.equal(result.valid, false);
+  assert.match(result.reason, /identifiants intégrés/);
 });
 
 test('rejects targets outside authorized domains', async () => {
@@ -36,4 +53,14 @@ test('rejects explicitly excluded paths', async () => {
   );
   assert.equal(result.valid, false);
   assert.match(result.reason, /exclusion explicite/);
+});
+
+test('fails closed when the authorized hostname does not resolve', async () => {
+  const result = await validateTargetScope(
+    'https://no-such-host.vigieaudit-test.invalid',
+    ['no-such-host.vigieaudit-test.invalid'],
+    [],
+  );
+  assert.equal(result.valid, false);
+  assert.match(result.reason, /aucune adresse DNS publique vérifiable/);
 });

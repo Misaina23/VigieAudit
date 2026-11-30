@@ -20,9 +20,22 @@ export type AuthorizationRigor =
 
 export type MissionStatus =
   | 'planifiee'
+  | 'en_attente_validation'
   | 'en_cours'
   | 'terminee'
-  | 'bloquee';
+  | 'bloquee'
+  | 'autorisation_refusee'
+  | 'autorisation_inactive';
+
+export interface AuthorizationReview {
+  status: 'pending' | 'approved' | 'rejected';
+  proofViewedBy?: string;
+  proofViewedAt?: string;
+  reviewerId?: string;
+  reviewerName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
 
 export type ScanProfileId =
   | 'passive_deep'
@@ -135,6 +148,7 @@ export interface ScanExecution {
 export interface AiInterpretedFinding {
   findingId: string;
   title: string;
+  riskType?: 'Injection' | 'Authentification' | 'Controle_acces' | 'Fuite_information' | 'Mauvaise_configuration' | 'Chiffrement' | 'Autre';
   severity: AuditFindingSeverity;
   cvssEstimate: number;
   justification: string;
@@ -151,6 +165,7 @@ export interface AiInterpretation {
   executiveSummary: string;
   overallRiskLevel: AuditFindingSeverity;
   keyPriorities: string[];
+  verificationPlan?: string[];
   findings: AiInterpretedFinding[];
   complianceNote: string;
 }
@@ -166,6 +181,8 @@ export interface ScopeValidationResult {
 export interface AuditMission {
   id: string;
   refMission: string;
+  createdByUserId?: string;
+  clientOrganization?: string;
   clientName: string;
   consultantName: string;
   targetUrl: string;
@@ -174,8 +191,11 @@ export interface AuditMission {
   exclusions: string[];
   authorizationRigor: AuthorizationRigor;
   authorizationRef: string;
+  authorizationStartDate?: string;
+  authorizationEndDate?: string;
   proofSummary: string;
   proofEncryptedFingerprint: string;
+  authorizationReview?: AuthorizationReview;
   scopeValidation: ScopeValidationResult;
   status: MissionStatus;
   createdAt: string;

@@ -1,5 +1,9 @@
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import tls from 'node:tls';
+import type { IncomingHttpHeaders } from 'node:http';
 import type {
   PassiveReconResult,
   RawScanFinding,
@@ -16,13 +20,95 @@ const SECURITY_HEADERS_TO_CHECK = [
   'permissions-policy',
 ] as const;
 
-async function inspectTlsCertificate(hostname: string, port = 443): Promise<PassiveReconResult['tls']> {
+function toWebHeaders(rawHeaders: IncomingHttpHeaders): Headers {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(rawHeaders)) {
+    if (typeof value === 'string') {
+      headers.set(name, value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) headers.append(name, item);
+    }
+  }
+  return headers;
+}
+
+export async function requestPinnedHttp(
+  target: URL,
+  validatedIp: string,
+): Promise<{ statusCode: number | undefined; headers: Headers; body: string }> {
+  const targetHostname = target.hostname.replace(/^\[|\]$/g, '');
+  const transport = target.protocol === 'https:' ? https : http;
+
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const request = transport.request(
+      {
+        protocol: target.protocol,
+        hostname: validatedIp,
+        port: target.port || undefined,
+        path: `${target.pathname}${target.search}`,
+        method: 'GET',
+        headers: {
+          Host: target.host,
+          'User-Agent': 'VigieAudit-PassiveRecon/1.0 (+authorized-security-audit)',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        },
+        ...(target.protocol === 'https:' && !net.isIP(targetHostname)
+          ? {
+              servername: targetHostname,
+              checkServerIdentity: (_hostname: string, certificate: tls.PeerCertificate) =>
+                tls.checkServerIdentity(targetHostname, certificate),
+            }
+          : {}),
+        timeout: 6500,
+      },
+      (response) => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', (chunk: string) => {
+          if (body.length < 24000) body += chunk.slice(0, 24000 - body.length);
+        });
+        response.on('end', () => {
+          if (timer) clearTimeout(timer);
+          resolve({
+            statusCode: response.statusCode,
+            headers: toWebHeaders(response.headers),
+            body,
+          });
+        });
+        response.on('error', (error) => {
+          if (timer) clearTimeout(timer);
+          reject(error);
+        });
+      },
+    );
+
+    timer = setTimeout(
+      () => request.destroy(new Error('Délai dépassé lors de la requête HTTP.')),
+      6500,
+    );
+    request.on('error', (error) => {
+      if (timer) clearTimeout(timer);
+      reject(error);
+    });
+    request.end();
+  });
+}
+
+async function inspectTlsCertificate(
+  hostname: string,
+  validatedIp: string,
+  port = 443,
+): Promise<PassiveReconResult['tls']> {
+  const normalizedHostname = hostname.replace(/^\[|\]$/g, '');
   return new Promise((resolve) => {
     const socket = tls.connect(
       {
-        host: hostname,
+        host: validatedIp,
         port,
-        servername: hostname,
+        servername: net.isIP(normalizedHostname) ? undefined : normalizedHostname,
+        checkServerIdentity: (_host, certificate) =>
+          tls.checkServerIdentity(normalizedHostname, certificate),
         rejectUnauthorized: false,
         timeout: 5000,
       },
@@ -167,7 +253,8 @@ export async function runPassiveRecon(
   }
 
   const parsed = new URL(targetUrl);
-  const hostname = parsed.hostname;
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  const validatedIp = scopeCheck.resolvedIps[0];
 
   const [aRecs, aaaaRecs, mxRecs, txtRecs, nsRecs, cnameRecs] = await Promise.all([
     dns.resolve4(hostname).catch(() => [] as string[]),
@@ -186,7 +273,7 @@ export async function runPassiveRecon(
 
   const tlsResult =
     parsed.protocol === 'https:'
-      ? await inspectTlsCertificate(hostname, parsed.port ? Number(parsed.port) : 443)
+      ? await inspectTlsCertificate(hostname, validatedIp, parsed.port ? Number(parsed.port) : 443)
       : { valid: false, error: 'Cible configurée en HTTP non chiffré (aucun audit TLS).' };
 
   let httpResult: PassiveReconResult['http'] = {
@@ -196,20 +283,8 @@ export async function runPassiveRecon(
   };
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
-    const response = await fetch(parsed.toString(), {
-      method: 'GET',
-      redirect: 'manual',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'VigieAudit-PassiveRecon/1.0 (+authorized-security-audit)',
-        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-      },
-    });
-    clearTimeout(timer);
-
-    const bodyText = (await response.text()).slice(0, 24000);
+    const response = await requestPinnedHttp(parsed, validatedIp);
+    const bodyText = response.body;
     const secHeaders: Record<string, SecurityHeaderAssessment> = {};
     for (const hName of SECURITY_HEADERS_TO_CHECK) {
       const val = response.headers.get(hName);
@@ -228,7 +303,7 @@ export async function runPassiveRecon(
     }
 
     httpResult = {
-      statusCode: response.status,
+      statusCode: response.statusCode,
       finalUrl: response.headers.get('location') || parsed.toString(),
       serverHeader: response.headers.get('server') ?? undefined,
       securityHeaders: secHeaders,
@@ -411,6 +486,44 @@ function extractPassiveFindings(recon: PassiveReconResult, parsed: URL): RawScan
           cveOrCwe: 'CWE-614',
         });
       }
+      if (!c.sameSite) {
+        findings.push({
+          id: nextId(),
+          sourceTool: 'passive_recon',
+          title: `Cookie "${c.name}" sans attribut SameSite`,
+          category: 'Gestion de session',
+          rawSeverity: 'Low',
+          portOrPath: parsed.pathname || '/',
+          evidence: `Cookie ${c.name} : SameSite non défini (risque CSRF par navigation inter-sites).`,
+          cveOrCwe: 'CWE-614',
+        });
+      }
+    }
+
+    if (h['referrer-policy']?.assessment === 'missing') {
+      findings.push({
+        id: nextId(),
+        sourceTool: 'passive_recon',
+        title: 'En-tête Referrer-Policy manquant',
+        category: 'En-têtes de sécurité HTTP',
+        rawSeverity: 'Low',
+        portOrPath: parsed.pathname || '/',
+        evidence: 'Aucune politique Referrer-Policy déclarée (fuite potentielle de l\'URL complète vers des tiers).',
+        cveOrCwe: 'CWE-668',
+      });
+    }
+
+    if (h['permissions-policy']?.assessment === 'missing') {
+      findings.push({
+        id: nextId(),
+        sourceTool: 'passive_recon',
+        title: 'En-tête Permissions-Policy manquant',
+        category: 'En-têtes de sécurité HTTP',
+        rawSeverity: 'Low',
+        portOrPath: parsed.pathname || '/',
+        evidence: 'Aucune politique Permissions-Policy déclarée (contrôle des fonctionnalités navigateur non restreint).',
+        cveOrCwe: 'CWE-668',
+      });
     }
   }
 

@@ -13,6 +13,10 @@ function isPrivateOrReservedIpv4(ip: string): boolean {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 192 && b === 0) return true; // IETF protocol assignments
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a === 198 && b === 51 && parts[2] === 100) return true; // documentation
+  if (a === 203 && b === 0 && parts[2] === 113) return true; // documentation
   if (a >= 224) return true; // multicast/reserved
   return false;
 }
@@ -23,13 +27,29 @@ function isPrivateOrReservedIp(ip: string): boolean {
     return isPrivateOrReservedIpv4(normalized);
   }
   if (net.isIPv6(normalized)) {
-    if (normalized === '::1' || normalized === '::') return true;
+    if (
+      normalized === '::1' ||
+      normalized === '::' ||
+      normalized.startsWith('ff') ||
+      normalized.startsWith('2001:db8:')
+    ) return true;
     if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
       return true;
     }
-    if (normalized.startsWith('::ffff:')) {
-      const mapped = normalized.slice(7);
+    if (normalized.startsWith('::ffff:') || normalized.startsWith('0:0:0:0:0:ffff:')) {
+      const mapped = normalized.slice(normalized.lastIndexOf('ffff:') + 5);
       if (net.isIPv4(mapped)) return isPrivateOrReservedIpv4(mapped);
+      const groups = mapped.split(':');
+      if (groups.length === 2 && groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) {
+        const value = (Number.parseInt(groups[0], 16) << 16) | Number.parseInt(groups[1], 16);
+        const mappedIpv4 = [
+          (value >>> 24) & 255,
+          (value >>> 16) & 255,
+          (value >>> 8) & 255,
+          value & 255,
+        ].join('.');
+        return isPrivateOrReservedIpv4(mappedIpv4);
+      }
     }
     return false;
   }
@@ -90,7 +110,15 @@ export async function validateTargetScope(
     };
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (parsed.username || parsed.password) {
+    return {
+      valid: false,
+      reason: 'Les identifiants intégrés à l’URL cible ne sont pas autorisés.',
+      resolvedIps: [],
+      checkedAt,
+    };
+  }
   if (!hostname || hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
     return {
       valid: false,
@@ -153,6 +181,15 @@ export async function validateTargetScope(
         checkedAt,
       };
     }
+  }
+
+  if (resolvedIps.length === 0) {
+    return {
+      valid: false,
+      reason: `Blocage SSRF : aucune adresse DNS publique vérifiable n’a été résolue pour "${hostname}".`,
+      resolvedIps,
+      checkedAt,
+    };
   }
 
   return {

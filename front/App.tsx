@@ -23,6 +23,7 @@ export default function App() {
   const [session, setSession] = useState<UserSession | null>(null);
   const [missions, setMissions] = useState<AuditMission[]>([]);
   const [loadingMissions, setLoadingMissions] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   const [route, setRoute] = useState<AppRoute>('missions');
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
@@ -34,6 +35,10 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId }),
     });
+    if (!res.ok) {
+      const error = (await res.json()) as { error?: string };
+      throw new Error(error.error || 'Impossible d’ouvrir une session.');
+    }
     const data = (await res.json()) as UserSession;
     setSession(data);
     return data;
@@ -45,6 +50,10 @@ export default function App() {
       const res = await apiFetch('/api/missions', {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (!res.ok) {
+        const error = (await res.json()) as { error?: string };
+        throw new Error(error.error || 'Impossible de charger les missions.');
+      }
       const data = (await res.json()) as { missions?: AuditMission[] };
       setMissions(data.missions ?? []);
     } finally {
@@ -57,6 +66,10 @@ export default function App() {
     (async () => {
       try {
         const pRes = await apiFetch('/api/auth/profiles');
+        if (!pRes.ok) {
+          const error = (await pRes.json()) as { error?: string };
+          throw new Error(error.error || 'Authentification indisponible.');
+        }
         const pData = (await pRes.json()) as { profiles?: UserProfile[] };
         if (active && pData.profiles) {
           setProfiles(pData.profiles);
@@ -65,8 +78,11 @@ export default function App() {
         if (active && sess?.token) {
           await fetchMissions(sess.token);
         }
-      } catch {
-        if (active) setLoadingMissions(false);
+      } catch (error) {
+        if (active) {
+          setLoadingMissions(false);
+          setSessionError(error instanceof Error ? error.message : 'Session indisponible.');
+        }
       }
     })();
     return () => {
@@ -183,10 +199,10 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Role Switcher (Server-Verified RBAC Session) */}
+        {/* Demo role switcher; production authentication is not configured. */}
         <div className="p-4 border-t border-slate-200 space-y-2">
           <label htmlFor="roleSwitcher" className="block text-xs font-medium text-slate-500">
-            Profil d’accès actif
+            Profil de démonstration (développement)
           </label>
           <select
             id="roleSwitcher"
@@ -241,8 +257,11 @@ export default function App() {
         {/* Viewport */}
         <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto">
           {!session ? (
-            <div className="py-16 text-center text-sm text-slate-500">
-              Initialisation de la session sécurisée…
+            <div
+              role={sessionError ? 'alert' : undefined}
+              className={`py-16 text-center text-sm ${sessionError ? 'text-red-700' : 'text-slate-500'}`}
+            >
+              {sessionError || 'Initialisation de l’authentification…'}
             </div>
           ) : route === 'missions' ? (
             <MissionsDashboard

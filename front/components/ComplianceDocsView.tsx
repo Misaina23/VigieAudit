@@ -61,7 +61,7 @@ export function ComplianceDocsView() {
         <ul className="space-y-2.5 text-sm text-slate-700">
           <li className="flex items-start gap-2.5">
             <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-            <span>Ne jamais générer ni exécuter de code d’exploitation personnalisé (payloads offensifs ou scripts d’intrusion).</span>
+            <span>Avec une autorisation validée, l’IA peut proposer des vérifications non destructives avec des comptes et données de test dans la portée approuvée. Elle ne génère aucun code d’exploitation ni payload opérationnel d’injection SQL, XSS ou commande.</span>
           </li>
           <li className="flex items-start gap-2.5">
             <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
@@ -73,7 +73,19 @@ export function ComplianceDocsView() {
           </li>
           <li className="flex items-start gap-2.5">
             <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+            <span>Les dates de validité sont obligatoires et contrôlées côté serveur à chaque action d’audit ; une autorisation future ou expirée ne donne aucun accès aux fonctions d’analyse.</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
             <span>Ne jamais stocker d’identifiants ni de preuves d’autorisation en clair.</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+            <span>Une autorisation ne permet pas un contournement actif d’authentification ni un scan intrusif en production, le maintien d’un accès clandestin ou l’évasion de détection.</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+            <span>L’exécution active reste désactivée tant qu’un moteur isolé n’est pas configuré ; seules les vérifications passives et l’import de rapports sont disponibles.</span>
           </li>
         </ul>
       </div>
