@@ -137,6 +137,7 @@ export interface RawScanFinding {
   sourceTool:
     | 'passive_recon'
     | 'safe_checks'
+    | 'manual'
     | 'nmap'
     | 'owasp_zap'
     | 'nikto'
@@ -154,6 +155,39 @@ export interface RawScanFinding {
   sourceRecommendation?: string;
   references?: string[];
   affectedLocations?: string[];
+  cvssScore?: number;
+  cvssVector?: string;
+  owaspCategory?: string;
+  remediationAdvice?: string;
+  createdBy?: string;
+  createdAt?: string;
+}
+
+export interface FindingComment {
+  id: string;
+  findingId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: UserRole;
+  content: string;
+  createdAt: string;
+}
+
+export type WstgTestStatus = 'not_tested' | 'passed' | 'issue_found' | 'not_applicable';
+
+export interface WstgChecklistRecord {
+  status: WstgTestStatus;
+  note?: string;
+  updatedBy?: string;
+  updatedAt: string;
+}
+
+export interface PostureSnapshot {
+  recordedAt: string;
+  score: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'E';
+  activeFindings: number;
+  fixedFindings: number;
 }
 
 export interface ScanExecution {
@@ -326,8 +360,11 @@ export interface AuditMission {
   scans: ScanExecution[];
   rawImportedFindings: RawScanFinding[];
   remediations?: Record<string, FindingRemediationRecord>;
+  findingComments?: Record<string, FindingComment[]>;
   owaspControls?: Record<string, OwaspControlRecord>;
+  wstgChecklist?: Record<string, WstgChecklistRecord>;
   readinessChecklist?: Partial<Record<ReadinessChecklistKey, ReadinessChecklistItem>>;
+  postureHistory?: PostureSnapshot[];
   aiInterpretation?: AiInterpretation;
   aiInterpretationHistory?: AiInterpretationSnapshot[];
   aiChatHistory?: AiChatMessage[];

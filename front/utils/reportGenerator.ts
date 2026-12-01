@@ -1,7 +1,13 @@
 import { jsPDF } from 'jspdf';
-import type { AuditMission, FindingRemediationStatus, OwaspControlStatus } from '@shared/types/audit';
+import type {
+  AuditMission,
+  FindingRemediationStatus,
+  OwaspControlStatus,
+  WstgTestStatus,
+} from '@shared/types/audit';
 import { includeSafetyBoundaries } from '@shared/safetyPolicy';
 import { computeMissionSecurityPosture, evaluateMissionOwaspMatrix } from '@shared/owaspCatalog';
+import { WSTG_AUDIT_ITEMS } from '@shared/cyberKnowledgeBase';
 
 const REMEDIATION_LABELS: Record<FindingRemediationStatus, string> = {
   open: 'Ouvert',
@@ -15,6 +21,13 @@ const OWASP_STATUS_LABELS: Record<OwaspControlStatus, string> = {
   compliant: 'Conforme',
   partial: 'Partiel',
   non_compliant: 'Non conforme',
+  not_applicable: 'Non applicable',
+};
+
+const WSTG_STATUS_LABELS: Record<WstgTestStatus, string> = {
+  not_tested: 'Non testé',
+  passed: 'Conforme',
+  issue_found: 'Anomalie détectée',
   not_applicable: 'Non applicable',
 };
 
@@ -165,6 +178,33 @@ export function exportMissionPdf(mission: AuditMission): void {
     );
   }
 
+  y += 4;
+  ensureSpace(14);
+  addWrappedText('2c. Feuille de contrôle méthodologique OWASP WSTG v4.2', 11.5, true);
+  y += 2;
+  const wstgCompletedCount = WSTG_AUDIT_ITEMS.filter((item) => {
+    const st = mission.wstgChecklist?.[item.id]?.status ?? 'not_tested';
+    return st !== 'not_tested';
+  }).length;
+  addWrappedText(
+    `Avancement WSTG : ${wstgCompletedCount}/${WSTG_AUDIT_ITEMS.length} point(s) vérifié(s).`,
+    9,
+    false,
+    [30, 41, 59],
+  );
+  y += 1.5;
+  for (const item of WSTG_AUDIT_ITEMS) {
+    const rec = mission.wstgChecklist?.[item.id];
+    const st = rec?.status ?? 'not_tested';
+    ensureSpace(8);
+    addWrappedText(
+      `${item.code} [${item.domain}] — ${item.title} : ${WSTG_STATUS_LABELS[st]}${rec?.note ? ` · Note : ${rec.note}` : ''}`,
+      8.5,
+      false,
+      [51, 65, 85],
+    );
+  }
+
   y += 5;
 
   // Section 3: Prioritized Findings
@@ -174,8 +214,9 @@ export function exportMissionPdf(mission: AuditMission): void {
   if (mission.aiInterpretation && mission.aiInterpretation.findings.length > 0) {
     for (const f of mission.aiInterpretation.findings) {
       ensureSpace(26);
+      const sourceFinding = mission.rawImportedFindings.find((finding) => finding.id === f.findingId);
       addWrappedText(
-        `[${f.severity.toUpperCase()} · CVSS ${f.cvssEstimate.toFixed(1)}] ${f.title}${f.isLikelyFalsePositive ? ' (Faux positif probable)' : ''}`,
+        `[${f.severity.toUpperCase()} · CVSS ${f.cvssEstimate.toFixed(1)}${sourceFinding?.cvssVector ? ` (${sourceFinding.cvssVector})` : ''}] ${f.title}${f.isLikelyFalsePositive ? ' (Faux positif probable)' : ''}`,
         10,
         true,
         f.severity === 'Critique' || f.severity === 'Élevé' ? [185, 28, 28] : [15, 23, 42],
@@ -183,7 +224,6 @@ export function exportMissionPdf(mission: AuditMission): void {
       y += 1;
       addWrappedText(`Impact : ${f.plainLanguageImpact}`, 9, false, [51, 65, 85]);
       addWrappedText(`Justification : ${f.justification}`, 9, false, [71, 85, 105]);
-      const sourceFinding = mission.rawImportedFindings.find((finding) => finding.id === f.findingId);
       if (sourceFinding) {
         addWrappedText(`Preuve source (${sourceFinding.sourceTool}) : ${sourceFinding.evidence}`, 8.5, false, [71, 85, 105]);
         if (sourceFinding.confidence) {
@@ -209,17 +249,38 @@ export function exportMissionPdf(mission: AuditMission): void {
       if (f.configurationExample) {
         addWrappedText(`Configuration recommandée : ${f.configurationExample}`, 8.5, false, [51, 65, 85]);
       }
+      const comments = mission.findingComments?.[f.findingId] ?? [];
+      if (comments.length > 0) {
+        addWrappedText(
+          `Notes d'équipe (${comments.length}) : ${comments.map((c) => `${c.authorName}: ${c.content}`).join(' | ')}`,
+          8.5,
+          false,
+          [71, 85, 105],
+        );
+      }
       y += 4;
     }
   } else if (mission.rawImportedFindings.length > 0) {
     for (const r of mission.rawImportedFindings) {
       ensureSpace(16);
-      addWrappedText(`[${r.sourceTool.toUpperCase()} · ${r.rawSeverity}] ${r.title} (${r.portOrPath})`, 9.5, true);
+      const cvssPart = r.cvssScore !== undefined ? ` · CVSS ${r.cvssScore.toFixed(1)}` : '';
+      addWrappedText(`[${r.sourceTool.toUpperCase()} · ${r.rawSeverity}${cvssPart}] ${r.title} (${r.portOrPath})`, 9.5, true);
+      if (r.cvssVector) addWrappedText(`Vecteur : ${r.cvssVector}${r.owaspCategory ? ` · ${r.owaspCategory}` : ''}`, 8.5, false, [71, 85, 105]);
       addWrappedText(r.evidence, 9, false, [71, 85, 105]);
+      if (r.remediationAdvice) addWrappedText(`Correction défensive : ${r.remediationAdvice}`, 8.5, false, [22, 101, 52]);
       if (r.confidence) addWrappedText(`Confiance indiquée par le scanner : ${r.confidence}`, 8.5, false, [71, 85, 105]);
       if (r.affectedLocations?.length) addWrappedText(`Emplacements : ${r.affectedLocations.join(', ')}`, 8.5, false, [71, 85, 105]);
       if (r.references?.length) addWrappedText(`Références : ${r.references.join(', ')}`, 8.5, false, [71, 85, 105]);
       if (r.sourceRecommendation) addWrappedText(`Recommandation du scanner : ${r.sourceRecommendation}`, 8.5, false, [71, 85, 105]);
+      const comments = mission.findingComments?.[r.id] ?? [];
+      if (comments.length > 0) {
+        addWrappedText(
+          `Notes d'équipe (${comments.length}) : ${comments.map((c) => `${c.authorName}: ${c.content}`).join(' | ')}`,
+          8.5,
+          false,
+          [71, 85, 105],
+        );
+      }
       y += 3;
     }
   } else {
@@ -261,10 +322,12 @@ export function exportMissionWordDoc(mission: AuditMission): void {
             const sourceFinding = mission.rawImportedFindings.find((finding) => finding.id === f.findingId);
             const rem = mission.remediations?.[f.findingId];
             const remLabel = REMEDIATION_LABELS[rem?.status ?? 'open'];
+            const comments = mission.findingComments?.[f.findingId] ?? [];
             return `
           <tr>
             <td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">
               ${escapeHtml(f.severity)} (CVSS ${f.cvssEstimate.toFixed(1)})<br/>
+              ${sourceFinding?.cvssVector ? `<span style="font-size:10px;color:#475569;font-weight:normal;">${escapeHtml(sourceFinding.cvssVector)}</span><br/>` : ''}
               <span style="font-size:11px;color:#1d4ed8;">Statut : ${escapeHtml(remLabel)}</span>
             </td>
             <td style="padding:8px;border:1px solid #cbd5e1;">
@@ -277,6 +340,7 @@ export function exportMissionWordDoc(mission: AuditMission): void {
               ${sourceFinding?.affectedLocations?.length ? `<p style="margin:4px 0;color:#475569;">Emplacements : ${escapeHtml(sourceFinding.affectedLocations.join(', '))}</p>` : ''}
               ${sourceFinding?.references?.length ? `<p style="margin:4px 0;color:#475569;">Références : ${escapeHtml(sourceFinding.references.join(', '))}</p>` : ''}
               ${sourceFinding?.sourceRecommendation ? `<p style="margin:4px 0;color:#475569;">Recommandation du scanner : ${escapeHtml(sourceFinding.sourceRecommendation)}</p>` : ''}
+              ${comments.length > 0 ? `<p style="margin:4px 0;color:#334155;"><strong>Notes d'équipe :</strong> ${comments.map((c) => `${escapeHtml(c.authorName)}: ${escapeHtml(c.content)}`).join(' · ')}</p>` : ''}
             </td>
             <td style="padding:8px;border:1px solid #cbd5e1;">
               ${escapeHtml(f.defensiveRemediation)}
@@ -287,18 +351,30 @@ export function exportMissionWordDoc(mission: AuditMission): void {
           .join('')
       : mission.rawImportedFindings
           .map(
-            (r) => `
+            (r) => {
+              const comments = mission.findingComments?.[r.id] ?? [];
+              return `
           <tr>
-            <td style="padding:8px;border:1px solid #cbd5e1;">${escapeHtml(r.rawSeverity)} (${escapeHtml(r.sourceTool)})</td>
-            <td style="padding:8px;border:1px solid #cbd5e1;"><strong>${escapeHtml(r.title)}</strong><br/>${escapeHtml(r.portOrPath)}</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;">
+              ${escapeHtml(r.rawSeverity)} (${escapeHtml(r.sourceTool)})
+              ${r.cvssScore !== undefined ? `<br/><span style="font-size:11px;font-weight:bold;">CVSS ${r.cvssScore.toFixed(1)}</span>` : ''}
+              ${r.cvssVector ? `<br/><span style="font-size:10px;color:#475569;">${escapeHtml(r.cvssVector)}</span>` : ''}
+            </td>
+            <td style="padding:8px;border:1px solid #cbd5e1;">
+              <strong>${escapeHtml(r.title)}</strong><br/>${escapeHtml(r.portOrPath)}
+              ${r.owaspCategory ? ` · ${escapeHtml(r.owaspCategory)}` : ''}
+            </td>
             <td style="padding:8px;border:1px solid #cbd5e1;">
               ${escapeHtml(r.evidence)}
+              ${r.remediationAdvice ? `<p style="color:#166534;"><strong>Correction défensive :</strong> ${escapeHtml(r.remediationAdvice)}</p>` : ''}
               ${r.confidence ? `<p>Confiance indiquée par le scanner : ${escapeHtml(r.confidence)}</p>` : ''}
               ${r.affectedLocations?.length ? `<p>Emplacements : ${escapeHtml(r.affectedLocations.join(', '))}</p>` : ''}
               ${r.references?.length ? `<p>Références : ${escapeHtml(r.references.join(', '))}</p>` : ''}
               ${r.sourceRecommendation ? `<p>Recommandation du scanner : ${escapeHtml(r.sourceRecommendation)}</p>` : ''}
+              ${comments.length > 0 ? `<p><strong>Notes d'équipe :</strong> ${comments.map((c) => `${escapeHtml(c.authorName)}: ${escapeHtml(c.content)}`).join(' · ')}</p>` : ''}
             </td>
-          </tr>`,
+          </tr>`;
+            },
           )
           .join('');
 
@@ -343,12 +419,28 @@ export function exportMissionWordDoc(mission: AuditMission): void {
           </tr>`,
         )
         .join('');
+      const wstgRows = WSTG_AUDIT_ITEMS.map((item) => {
+        const rec = mission.wstgChecklist?.[item.id];
+        const st = rec?.status ?? 'not_tested';
+        return `
+          <tr>
+            <td style="padding:6px;border:1px solid #cbd5e1;"><strong>${escapeHtml(item.code)}</strong><br/><span style="font-size:11px;color:#475569;">${escapeHtml(item.domain)}</span></td>
+            <td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(item.title)}</td>
+            <td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(WSTG_STATUS_LABELS[st])}</td>
+            <td style="padding:6px;border:1px solid #cbd5e1;">${rec?.note ? escapeHtml(rec.note) : '—'}</td>
+          </tr>`;
+      }).join('');
       return `
         <h2>2b. Score de posture (${posture.score}/100 · Note ${posture.grade}) &amp; Matrice OWASP Top 10 / ASVS</h2>
         <p>Taux de remédiation : <strong>${posture.remediationRatePercent}%</strong> · Constats actifs : ${posture.activeFindings} · Corrigés : ${posture.fixedFindings} · Couverture OWASP : ${posture.owaspEvaluatedCount}/${posture.owaspTotalCount}</p>
         <table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
           <thead><tr style="background:#f1f5f9;"><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Référentiel</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Domaine</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Statut</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Détails</th></tr></thead>
           <tbody>${owaspRows}</tbody>
+        </table>
+        <h2>2c. Feuille de contrôle méthodologique OWASP WSTG v4.2</h2>
+        <table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
+          <thead><tr style="background:#f1f5f9;"><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Point WSTG</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Contrôle</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Statut</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Note auditeur</th></tr></thead>
+          <tbody>${wstgRows}</tbody>
         </table>
       `;
     })()}

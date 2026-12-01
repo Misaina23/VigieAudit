@@ -94,12 +94,73 @@ function pinnedRequest(
   });
 }
 
+export interface PassiveHtmlObservation {
+  title: string;
+  category: string;
+  rawSeverity: RawScanFinding['rawSeverity'];
+  evidence: string;
+  cveOrCwe?: string;
+}
+
+export function analyzePassiveHtmlDefenses(htmlBody: string): PassiveHtmlObservation[] {
+  const observations: PassiveHtmlObservation[] = [];
+  if (!htmlBody || !/<[a-z]/i.test(htmlBody)) {
+    return observations;
+  }
+
+  const externalScriptsWithoutSri: string[] = [];
+  const scriptRegex = /<script\b([^>]*)\bsrc\s*=\s*["'](https?:\/\/[^"']+)["']([^>]*)>/gi;
+  let scriptMatch: RegExpExecArray | null;
+  while ((scriptMatch = scriptRegex.exec(htmlBody)) !== null) {
+    const attrs = `${scriptMatch[1]} ${scriptMatch[3]}`;
+    const src = scriptMatch[2];
+    if (!/\bintegrity\s*=/i.test(attrs)) {
+      externalScriptsWithoutSri.push(src);
+    }
+  }
+
+  if (externalScriptsWithoutSri.length > 0) {
+    observations.push({
+      title: 'Scripts externes sans attribut Subresource Integrity (SRI)',
+      category: 'Intégrité logicielle',
+      rawSeverity: 'Faible',
+      evidence: `${externalScriptsWithoutSri.length} script(s) tiers chargé(s) sans attribut integrity= : ${externalScriptsWithoutSri.slice(0, 3).join(', ')}.`,
+      cveOrCwe: 'CWE-353',
+    });
+  }
+
+  const unsafeBlankLinks: string[] = [];
+  const anchorRegex = /<a\b([^>]*\btarget\s*=\s*["']_blank["'][^>]*)>/gi;
+  let anchorMatch: RegExpExecArray | null;
+  while ((anchorMatch = anchorRegex.exec(htmlBody)) !== null) {
+    const attrs = anchorMatch[1];
+    const relMatch = attrs.match(/\brel\s*=\s*["']([^"']+)["']/i);
+    const relValue = relMatch?.[1]?.toLowerCase() ?? '';
+    if (!relValue.includes('noopener') && !relValue.includes('noreferrer')) {
+      const hrefMatch = attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+      unsafeBlankLinks.push(hrefMatch?.[1] || '(lien sans href)');
+    }
+  }
+
+  if (unsafeBlankLinks.length > 0) {
+    observations.push({
+      title: 'Liens target="_blank" sans protection rel="noopener"',
+      category: 'Sécurité côté client',
+      rawSeverity: 'Informatif',
+      evidence: `${unsafeBlankLinks.length} lien(s) ouvrant un nouvel onglet sans rel="noopener" ni "noreferrer" (ex. ${unsafeBlankLinks.slice(0, 3).join(', ')}).`,
+      cveOrCwe: 'CWE-1022',
+    });
+  }
+
+  return observations;
+}
+
 export async function httpHeadersCheck(ctx: SafeCheckContext): Promise<RawScanFinding[]> {
   const findings: RawScanFinding[] = [];
   let index = 1;
 
   try {
-    const { statusCode, headers } = await pinnedRequest(
+    const { statusCode, headers, body } = await pinnedRequest(
       ctx,
       ctx.pathname || '/',
       'GET',
@@ -108,17 +169,53 @@ export async function httpHeadersCheck(ctx: SafeCheckContext): Promise<RawScanFi
     );
 
     const missingHeaders: string[] = [];
-    const weakHeaders: Array<{ name: string; value: string }> = [];
+    const weakHeaders: Array<{ name: string; value: string; reason: string; cwe?: string }> = [];
     const exposedHeaders: Array<{ name: string; value: string }> = [];
 
     for (const h of SECURITY_HEADERS) {
       const value = headers[h];
       if (!value) {
         missingHeaders.push(h);
-      } else if (h === 'content-security-policy' && String(value).includes('unsafe-inline')) {
-        weakHeaders.push({ name: h, value: String(value) });
-      } else if (h === 'strict-transport-security' && !String(value).includes('max-age=')) {
-        weakHeaders.push({ name: h, value: String(value) });
+        continue;
+      }
+      const strValue = String(value);
+      if (h === 'content-security-policy') {
+        const reasons: string[] = [];
+        if (/['"]unsafe-inline['"]/i.test(strValue)) reasons.push("'unsafe-inline'");
+        if (/['"]unsafe-eval['"]/i.test(strValue)) reasons.push("'unsafe-eval'");
+        if (/(?:default-src|script-src)[^;]*\s\*(?:\s|;|$)/i.test(strValue)) reasons.push('joker *');
+        if (reasons.length > 0) {
+          weakHeaders.push({
+            name: h,
+            value: strValue,
+            reason: `directives permissives (${reasons.join(', ')})`,
+            cwe: 'CWE-693',
+          });
+        }
+      } else if (h === 'strict-transport-security') {
+        const maxAgeMatch = strValue.match(/max-age\s*=\s*(\d+)/i);
+        if (!maxAgeMatch) {
+          weakHeaders.push({
+            name: h,
+            value: strValue,
+            reason: 'paramètre max-age absent',
+            cwe: 'CWE-523',
+          });
+        } else if (Number(maxAgeMatch[1]) < 15_552_000) {
+          weakHeaders.push({
+            name: h,
+            value: strValue,
+            reason: `durée max-age inférieure à 6 mois (${maxAgeMatch[1]} s)`,
+            cwe: 'CWE-523',
+          });
+        }
+      } else if (h === 'x-content-type-options' && strValue.trim().toLowerCase() !== 'nosniff') {
+        weakHeaders.push({
+          name: h,
+          value: strValue,
+          reason: 'valeur attendue "nosniff"',
+          cwe: 'CWE-16',
+        });
       }
     }
 
@@ -143,7 +240,21 @@ export async function httpHeadersCheck(ctx: SafeCheckContext): Promise<RawScanFi
         category: 'Configuration HTTP',
         rawSeverity: 'Faible',
         portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${ctx.pathname || '/'}`,
-        evidence: `En-tête ${w.name} présent mais permissif : ${w.value}.`,
+        evidence: `En-tête ${w.name} présent mais faible (${w.reason}) : ${w.value}.`,
+        ...(w.cwe ? { cveOrCwe: w.cwe } : {}),
+      }));
+    }
+
+    for (const htmlObs of analyzePassiveHtmlDefenses(body)) {
+      findings.push(buildFinding({
+        sourceTool: 'safe_checks',
+        index: index++,
+        title: htmlObs.title,
+        category: htmlObs.category,
+        rawSeverity: htmlObs.rawSeverity,
+        portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${ctx.pathname || '/'}`,
+        evidence: htmlObs.evidence,
+        ...(htmlObs.cveOrCwe ? { cveOrCwe: htmlObs.cveOrCwe } : {}),
       }));
     }
 

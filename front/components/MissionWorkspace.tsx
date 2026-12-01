@@ -2,8 +2,12 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Activity,
   ArrowLeft,
+  BookOpen,
+  Calculator,
+  Check,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   Download,
   FileCode2,
   FileText,
@@ -12,17 +16,22 @@ import {
   Globe,
   Lock,
   MessageSquare,
+  Plus,
   Radar,
   Send,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
+  AuditFindingSeverity,
   AuditMission,
   DirectoryUserSummary,
   FindingRemediationStatus,
@@ -32,6 +41,7 @@ import type {
   ScanProfileDefinition,
   ScanProfileId,
   UserRole,
+  WstgTestStatus,
 } from '@shared/types/audit';
 import { includeSafetyBoundaries } from '@shared/safetyPolicy';
 import { isAuthorizationWindowActive } from '@shared/authorizationWindow';
@@ -40,6 +50,17 @@ import {
   evaluateMissionOwaspMatrix,
   READINESS_ITEMS,
 } from '@shared/owaspCatalog';
+import {
+  computeCvssV31,
+  DEFAULT_CVSS_METRICS,
+  parseCvssV31Vector,
+  type CvssV31Metrics,
+} from '@shared/cvss';
+import {
+  buildHardeningSheet,
+  VULNERABILITY_TEMPLATES,
+  WSTG_AUDIT_ITEMS,
+} from '@shared/cyberKnowledgeBase';
 import {
   exportMissionJsonArchive,
   exportMissionPdf,
@@ -68,6 +89,14 @@ function classifySecurityFinding(finding: RawScanFinding): string {
   if (/(access control|authorization|authorisation|idor|privilege|permission)/.test(content)) return 'Contrôle d’accès';
   if (/(path traversal|directory traversal)/.test(content)) return 'Traversée de chemin';
   return 'Autre constat';
+}
+
+function toAuditSeverity(raw: string): AuditFindingSeverity {
+  if (raw === 'Critique' || raw === 'High') return raw === 'Critique' ? 'Critique' : 'Élevé';
+  if (raw === 'Élevé') return 'Élevé';
+  if (raw === 'Moyen' || raw === 'Medium') return 'Moyen';
+  if (raw === 'Faible' || raw === 'Low') return 'Faible';
+  return 'Informatif';
 }
 
 export function MissionWorkspace({
@@ -124,6 +153,34 @@ export function MissionWorkspace({
   const [chatQuestion, setChatQuestion] = useState('');
   const [rawFindingsPage, setRawFindingsPage] = useState(1);
   const rawFindingsPageSize = 10;
+
+  // Manual vulnerability documentation & CVSS v3.1 calculator state
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualCategory, setManualCategory] = useState('Contrôle d’accès');
+  const [manualPortOrPath, setManualPortOrPath] = useState('/');
+  const [manualOwasp, setManualOwasp] = useState('A01:2021');
+  const [manualCwe, setManualCwe] = useState('');
+  const [manualEvidence, setManualEvidence] = useState('');
+  const [manualRemediation, setManualRemediation] = useState('');
+  const [cvssMetrics, setCvssMetrics] = useState<CvssV31Metrics>(DEFAULT_CVSS_METRICS);
+
+  // Collaborative comments, WSTG worksheet & Hardening sheet state
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+  const [wstgDomainFilter, setWstgDomainFilter] = useState<string>('all');
+  const [wstgDrafts, setWstgDrafts] = useState<
+    Record<string, { status: WstgTestStatus; note: string }>
+  >({});
+  const [hardeningStack, setHardeningStack] = useState<'nginx' | 'express'>('nginx');
+  const [copiedHardeningId, setCopiedHardeningId] = useState<string | null>(null);
+
+  const cvssResult = computeCvssV31(cvssMetrics);
+  const hardeningBlocks = buildHardeningSheet(mission);
+  const manualFindings = mission.rawImportedFindings.filter((f) => f.sourceTool === 'manual');
+  const wstgDomains = Array.from(new Set(WSTG_AUDIT_ITEMS.map((item) => item.domain)));
+  const wstgCompletedCount = WSTG_AUDIT_ITEMS.filter(
+    (item) => (mission.wstgChecklist?.[item.id]?.status ?? 'not_tested') !== 'not_tested',
+  ).length;
 
   const posture = computeMissionSecurityPosture(mission);
   const owaspMatrix = evaluateMissionOwaspMatrix(mission);
@@ -646,6 +703,173 @@ export function MissionWorkspace({
       setErrorMsg('Erreur réseau lors de la question à l’assistant défensif.');
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const applyVulnerabilityTemplate = (templateId: string) => {
+    setSelectedTemplateId(templateId);
+    const tpl = VULNERABILITY_TEMPLATES.find((item) => item.id === templateId);
+    if (!tpl) return;
+    setManualTitle(tpl.title);
+    setManualCategory(tpl.category);
+    setManualPortOrPath(tpl.defaultPortOrPath);
+    setManualOwasp(tpl.owaspCategory);
+    setManualCwe(tpl.cwe);
+    setManualEvidence(tpl.evidenceTemplate);
+    setManualRemediation(tpl.remediationAdvice);
+    const parsed = parseCvssV31Vector(tpl.cvssVector);
+    if (parsed) setCvssMetrics(parsed);
+  };
+
+  const submitManualFinding = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusyAction('manual_finding');
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiFetch(`/api/missions/${mission.id}/findings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: manualTitle,
+          category: manualCategory,
+          portOrPath: manualPortOrPath,
+          owaspCategory: manualOwasp,
+          cveOrCwe: manualCwe,
+          evidence: manualEvidence,
+          remediationAdvice: manualRemediation,
+          cvssVector: cvssResult.vector,
+        }),
+      });
+      const data = (await res.json()) as {
+        mission?: AuditMission;
+        finding?: RawScanFinding;
+        error?: string;
+      };
+      if (!res.ok || !data.mission) {
+        setErrorMsg(data.error || 'Impossible d’enregistrer le constat manuel.');
+        return;
+      }
+      onMissionUpdated(data.mission);
+      setSelectedTemplateId('');
+      setManualTitle('');
+      setManualEvidence('');
+      setManualRemediation('');
+      setManualCwe('');
+      setSuccessMsg(
+        `Constat manuel ${data.finding?.id ?? ''} enregistré (CVSS ${cvssResult.score.toFixed(1)} · ${cvssResult.severity}).`,
+      );
+    } catch {
+      setErrorMsg('Erreur réseau pendant l’enregistrement du constat manuel.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const deleteManualFinding = async (findingId: string) => {
+    setBusyAction(`del_${findingId}`);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiFetch(
+        `/api/missions/${mission.id}/findings/${encodeURIComponent(findingId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      const data = (await res.json()) as { mission?: AuditMission; error?: string };
+      if (!res.ok || !data.mission) {
+        setErrorMsg(data.error || 'Impossible de supprimer le constat manuel.');
+        return;
+      }
+      onMissionUpdated(data.mission);
+      setSuccessMsg(`Constat manuel ${findingId} supprimé.`);
+    } catch {
+      setErrorMsg('Erreur réseau lors de la suppression du constat.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const submitFindingComment = async (findingId: string) => {
+    const content = (commentDrafts[findingId] ?? '').trim();
+    if (content.length < 2) return;
+    setBusyAction(`cmt_${findingId}`);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch(
+        `/api/missions/${mission.id}/findings/${encodeURIComponent(findingId)}/comments`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ content }),
+        },
+      );
+      const data = (await res.json()) as { mission?: AuditMission; error?: string };
+      if (!res.ok || !data.mission) {
+        setErrorMsg(data.error || 'Impossible d’ajouter la note collaborative.');
+        return;
+      }
+      onMissionUpdated(data.mission);
+      setCommentDrafts((prev) => ({ ...prev, [findingId]: '' }));
+    } catch {
+      setErrorMsg('Erreur réseau lors de l’envoi du commentaire.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const saveWstgItem = async (itemId: string) => {
+    const saved = mission.wstgChecklist?.[itemId];
+    const draft = wstgDrafts[itemId] ?? {
+      status: saved?.status ?? 'not_tested',
+      note: saved?.note ?? '',
+    };
+    setBusyAction(`wstg_${itemId}`);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiFetch(
+        `/api/missions/${mission.id}/wstg/${encodeURIComponent(itemId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ status: draft.status, note: draft.note }),
+        },
+      );
+      const data = (await res.json()) as { mission?: AuditMission; error?: string };
+      if (!res.ok || !data.mission) {
+        setErrorMsg(data.error || 'Impossible de mettre à jour le point WSTG.');
+        return;
+      }
+      onMissionUpdated(data.mission);
+      setSuccessMsg(`Point méthodologique ${itemId} enregistré dans la feuille WSTG.`);
+    } catch {
+      setErrorMsg('Erreur réseau lors de l’enregistrement WSTG.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const copyHardeningSnippet = async (blockId: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedHardeningId(blockId);
+      setTimeout(() => {
+        setCopiedHardeningId((curr) => (curr === blockId ? null : curr));
+      }, 2000);
+    } catch {
+      setErrorMsg('Copie dans le presse-papiers refusée par le navigateur.');
     }
   };
 
@@ -1627,6 +1851,330 @@ export function MissionWorkspace({
             </div>
           )}
 
+          {/* Manual Vulnerability Documentation & CVSS v3.1 Calculator */}
+          {!isReadOnly && (
+            <form
+              onSubmit={(e) => void submitManualFinding(e)}
+              className="bg-[#0e1420] border border-slate-800 rounded-lg p-6 space-y-5"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                    <Calculator className="w-4 h-4 text-emerald-400" />
+                    <span>Documenter une vulnérabilité manuelle &amp; Calculateur CVSS v3.1</span>
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Consignez vos observations d’audit manuel avec calcul FIRST CVSS v3.1 en temps réel et contrôle automatique de la portée autorisée.
+                  </p>
+                </div>
+                <select
+                  aria-label="Charger un modèle de vulnérabilité"
+                  value={selectedTemplateId}
+                  onChange={(e) => applyVulnerabilityTemplate(e.target.value)}
+                  className="px-3 py-2 text-xs bg-[#090e18] border border-slate-700/80 text-slate-100 rounded-lg focus:border-blue-500 focus:outline-none max-w-xs"
+                >
+                  <option value="">Modèle défensif prédéfini…</option>
+                  {VULNERABILITY_TEMPLATES.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>
+                      {tpl.cwe} · {tpl.title} (CVSS {tpl.cvssScore.toFixed(1)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Interactive CVSS v3.1 Calculator Bar */}
+              <div className="rounded-lg border border-slate-800 bg-[#090e18] p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-semibold text-white">Calculateur CVSS v3.1 (Score de base)</div>
+                    <div className="text-[11px] font-mono text-slate-400 break-all">{cvssResult.vector}</div>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <div className="text-right text-[11px] text-slate-400 tabular-nums">
+                      <div>Exploitabilité : <span className="font-mono text-slate-200">{cvssResult.exploitabilityScore.toFixed(1)}</span></div>
+                      <div>Impact : <span className="font-mono text-slate-200">{cvssResult.impactScore.toFixed(1)}</span></div>
+                    </div>
+                    <div className="flex items-center gap-2.5 rounded-lg border border-slate-700 bg-[#0e1420] px-3 py-2">
+                      <span className="font-mono text-xl font-bold tabular-nums text-white">
+                        {cvssResult.score.toFixed(1)}
+                      </span>
+                      <SeverityText severity={cvssResult.severity} />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
+                  {(
+                    [
+                      {
+                        key: 'AV',
+                        label: 'Vecteur d’attaque (AV)',
+                        options: [
+                          ['N', 'Réseau'],
+                          ['A', 'Adjacent'],
+                          ['L', 'Local'],
+                          ['P', 'Physique'],
+                        ],
+                      },
+                      {
+                        key: 'AC',
+                        label: 'Complexité (AC)',
+                        options: [
+                          ['L', 'Faible'],
+                          ['H', 'Élevée'],
+                        ],
+                      },
+                      {
+                        key: 'PR',
+                        label: 'Privilèges requis (PR)',
+                        options: [
+                          ['N', 'Aucun'],
+                          ['L', 'Faibles'],
+                          ['H', 'Élevés'],
+                        ],
+                      },
+                      {
+                        key: 'UI',
+                        label: 'Interaction (UI)',
+                        options: [
+                          ['N', 'Aucune'],
+                          ['R', 'Requise'],
+                        ],
+                      },
+                      {
+                        key: 'S',
+                        label: 'Portée (S)',
+                        options: [
+                          ['U', 'Inchangée'],
+                          ['C', 'Changée'],
+                        ],
+                      },
+                      {
+                        key: 'C',
+                        label: 'Confidentialité (C)',
+                        options: [
+                          ['N', 'Nulle'],
+                          ['L', 'Faible'],
+                          ['H', 'Élevée'],
+                        ],
+                      },
+                      {
+                        key: 'I',
+                        label: 'Intégrité (I)',
+                        options: [
+                          ['N', 'Nulle'],
+                          ['L', 'Faible'],
+                          ['H', 'Élevée'],
+                        ],
+                      },
+                      {
+                        key: 'A',
+                        label: 'Disponibilité (A)',
+                        options: [
+                          ['N', 'Nulle'],
+                          ['L', 'Faible'],
+                          ['H', 'Élevée'],
+                        ],
+                      },
+                    ] as const
+                  ).map((metric) => (
+                    <div key={metric.key} className="space-y-1.5">
+                      <div className="font-medium text-slate-400">{metric.label}</div>
+                      <div className="flex flex-wrap gap-1">
+                        {metric.options.map(([code, optLabel]) => {
+                          const active = cvssMetrics[metric.key] === code;
+                          return (
+                            <button
+                              key={code}
+                              type="button"
+                              onClick={() =>
+                                setCvssMetrics((prev) => ({ ...prev, [metric.key]: code }))
+                              }
+                              className={`rounded px-2 py-1 font-medium border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-blue-600/25 border-blue-500 text-blue-200'
+                                  : 'bg-[#0e1420] border-slate-800 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {optLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <label className="block font-medium text-slate-300">
+                  Titre du constat *
+                  <input
+                    required
+                    value={manualTitle}
+                    onChange={(e) => setManualTitle(e.target.value)}
+                    placeholder="Ex. : Contrôle d’accès horizontal insuffisant sur /api/factures/{id}"
+                    className={`mt-1 w-full ${inputCls}`}
+                  />
+                </label>
+                <label className="block font-medium text-slate-300">
+                  Chemin, URL cible ou port *
+                  <input
+                    required
+                    value={manualPortOrPath}
+                    onChange={(e) => setManualPortOrPath(e.target.value)}
+                    placeholder="/api/v1/ressources/{id}"
+                    className={`mt-1 w-full font-mono ${inputCls}`}
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <label className="block font-medium text-slate-300">
+                  Famille / Catégorie
+                  <input
+                    value={manualCategory}
+                    onChange={(e) => setManualCategory(e.target.value)}
+                    className={`mt-1 w-full ${inputCls}`}
+                  />
+                </label>
+                <label className="block font-medium text-slate-300">
+                  Catégorie OWASP
+                  <select
+                    value={manualOwasp}
+                    onChange={(e) => setManualOwasp(e.target.value)}
+                    className={`mt-1 w-full ${inputCls}`}
+                  >
+                    <option value="A01:2021">A01:2021 · Contrôle d’accès</option>
+                    <option value="A02:2021">A02:2021 · Cryptographie</option>
+                    <option value="A03:2021">A03:2021 · Injections</option>
+                    <option value="A04:2021">A04:2021 · Conception</option>
+                    <option value="A05:2021">A05:2021 · Configuration</option>
+                    <option value="A06:2021">A06:2021 · Composants obsolètes</option>
+                    <option value="A07:2021">A07:2021 · Authentification</option>
+                    <option value="A08:2021">A08:2021 · Intégrité</option>
+                    <option value="A09:2021">A09:2021 · Journalisation</option>
+                    <option value="A10:2021">A10:2021 · SSRF</option>
+                  </select>
+                </label>
+                <label className="block font-medium text-slate-300">
+                  Référence CWE / CVE
+                  <input
+                    value={manualCwe}
+                    onChange={(e) => setManualCwe(e.target.value)}
+                    placeholder="CWE-639"
+                    className={`mt-1 w-full font-mono ${inputCls}`}
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <label className="block font-medium text-slate-300">
+                  Preuve / Observation factuelle (non destructive) *
+                  <textarea
+                    required
+                    rows={3}
+                    value={manualEvidence}
+                    onChange={(e) => setManualEvidence(e.target.value)}
+                    placeholder="Décrivez précisément le comportement observé et les en-têtes/réponses pertinents…"
+                    className={`mt-1 w-full ${inputCls}`}
+                  />
+                </label>
+                <label className="block font-medium text-slate-300">
+                  Recommandation de correction défensive
+                  <textarea
+                    rows={3}
+                    value={manualRemediation}
+                    onChange={(e) => setManualRemediation(e.target.value)}
+                    placeholder="Mesure corrective recommandée côté serveur ou proxy…"
+                    className={`mt-1 w-full ${inputCls}`}
+                  />
+                </label>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={
+                    !isAuthorizationApproved ||
+                    manualTitle.trim().length < 3 ||
+                    manualEvidence.trim().length < 5 ||
+                    busyAction === 'manual_finding'
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {busyAction === 'manual_finding'
+                      ? 'Enregistrement…'
+                      : 'Enregistrer le constat manuel'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Recorded Manual Findings List */}
+          {manualFindings.length > 0 && (
+            <div className="bg-[#0e1420] border border-slate-800 rounded-lg p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">
+                  Constats documentés manuellement ({manualFindings.length})
+                </h3>
+              </div>
+              <div className="divide-y divide-slate-800">
+                {manualFindings.map((mf) => (
+                  <div key={mf.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <SeverityText severity={toAuditSeverity(mf.rawSeverity)} />
+                        {mf.cvssScore !== undefined && (
+                          <span className="rounded border border-slate-700 bg-[#090e18] px-2 py-0.5 font-mono font-semibold tabular-nums text-white">
+                            CVSS {mf.cvssScore.toFixed(1)}
+                          </span>
+                        )}
+                        <span className="font-mono text-slate-400">{mf.id}</span>
+                        {mf.owaspCategory && (
+                          <span className="font-mono text-blue-300">{mf.owaspCategory}</span>
+                        )}
+                        {mf.cveOrCwe && (
+                          <span className="font-mono text-slate-400">{mf.cveOrCwe}</span>
+                        )}
+                      </div>
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          disabled={!isAuthorizationApproved || busyAction === `del_${mf.id}`}
+                          onClick={() => void deleteManualFinding(mf.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-950/30 px-2 py-1 text-[11px] font-medium text-red-300 hover:bg-red-900/40 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Supprimer</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="font-semibold text-white text-sm">
+                      {mf.title}{' '}
+                      <span className="font-mono text-xs font-normal text-slate-400">
+                        ({mf.portOrPath})
+                      </span>
+                    </div>
+                    <p className="text-slate-300">{mf.evidence}</p>
+                    {mf.cvssVector && (
+                      <div className="font-mono text-[11px] text-slate-500">{mf.cvssVector}</div>
+                    )}
+                    {mf.remediationAdvice && (
+                      <div className="rounded border border-emerald-500/30 bg-emerald-950/25 px-3 py-2 text-emerald-200">
+                        <span className="font-semibold">Correction défensive :</span>{' '}
+                        {mf.remediationAdvice}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Scan Execution History */}
           {mission.scans.length > 0 && (
             <div className="bg-[#0e1420] border border-slate-800 rounded-lg p-6 space-y-4">
@@ -1976,6 +2524,65 @@ export function MissionWorkspace({
                           savedRem?.note && <p className="text-slate-400">{savedRem.note}</p>
                         )}
                       </div>
+
+                      {/* Collaborative Finding Comments */}
+                      {(() => {
+                        const comments = mission.findingComments?.[finding.findingId] ?? [];
+                        const cmtDraft = commentDrafts[finding.findingId] ?? '';
+                        return (
+                          <div className="rounded-lg border border-slate-800/80 bg-[#070a11] p-3 space-y-2 text-xs">
+                            <div className="font-semibold text-slate-300">
+                              Commentaires d’équipe ({comments.length})
+                            </div>
+                            {comments.length > 0 && (
+                              <div className="space-y-1.5">
+                                {comments.map((cmt) => (
+                                  <div
+                                    key={cmt.id}
+                                    className="rounded border border-slate-800 bg-[#0e1420] px-2.5 py-1.5"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                                      <span className="font-semibold text-slate-200">
+                                        {cmt.authorName} ({cmt.authorRole})
+                                      </span>
+                                      <span className="font-mono tabular-nums">
+                                        {new Date(cmt.createdAt).toLocaleString('fr-FR')}
+                                      </span>
+                                    </div>
+                                    <p className="mt-1 text-slate-300">{cmt.content}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {!isReadOnly && (
+                              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                                <input
+                                  value={cmtDraft}
+                                  onChange={(e) =>
+                                    setCommentDrafts((prev) => ({
+                                      ...prev,
+                                      [finding.findingId]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Ajouter une note d’équipe ou précision de retest…"
+                                  className="flex-1 rounded-md border border-slate-700/80 bg-[#0e1420] text-slate-100 placeholder:text-slate-500 px-2.5 py-1.5 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={
+                                    cmtDraft.trim().length < 2 ||
+                                    busyAction === `cmt_${finding.findingId}`
+                                  }
+                                  onClick={() => void submitFindingComment(finding.findingId)}
+                                  className="rounded-md border border-slate-700 bg-[#0e1420] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                                >
+                                  Commenter
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -2036,6 +2643,148 @@ export function MissionWorkspace({
             </div>
           )}
 
+          {/* Direct Manual Findings Tracker (if manual findings exist outside current AI snapshot) */}
+          {(() => {
+            const aiIds = new Set((mission.aiInterpretation?.findings ?? []).map((f) => f.findingId));
+            const uncoveredManual = manualFindings.filter((mf) => !aiIds.has(mf.id));
+            if (uncoveredManual.length === 0) return null;
+            return (
+              <div className="bg-[#0e1420] border border-slate-800 rounded-lg divide-y divide-slate-800">
+                <div className="px-6 py-4">
+                  <h3 className="text-sm font-semibold text-white">
+                    Vulnérabilités manuelles &amp; suivi collaboratif direct ({uncoveredManual.length})
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Suivez la remédiation et commentez ces constats directement avant même une nouvelle passe d’analyse IA.
+                  </p>
+                </div>
+                {uncoveredManual.map((mf) => {
+                  const savedRem = mission.remediations?.[mf.id];
+                  const draft = remediationDrafts[mf.id] ?? {
+                    status: savedRem?.status ?? 'open',
+                    note: savedRem?.note ?? '',
+                  };
+                  const comments = mission.findingComments?.[mf.id] ?? [];
+                  const cmtDraft = commentDrafts[mf.id] ?? '';
+                  return (
+                    <div key={mf.id} className="p-6 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <SeverityText severity={toAuditSeverity(mf.rawSeverity)} />
+                          {mf.cvssScore !== undefined && (
+                            <span className="font-mono text-white font-semibold tabular-nums">
+                              CVSS {mf.cvssScore.toFixed(1)}
+                            </span>
+                          )}
+                          {mf.cvssVector && (
+                            <span className="font-mono text-slate-500">{mf.cvssVector}</span>
+                          )}
+                        </div>
+                        <span className="font-mono text-slate-500">{mf.id}</span>
+                      </div>
+                      <h4 className="text-sm font-semibold text-white">
+                        {mf.title}{' '}
+                        <span className="font-mono text-xs font-normal text-slate-400">
+                          ({mf.portOrPath})
+                        </span>
+                      </h4>
+                      <p className="text-slate-300">{mf.evidence}</p>
+                      {mf.remediationAdvice && (
+                        <div className="rounded border border-emerald-500/30 bg-emerald-950/25 px-3 py-2 text-emerald-200">
+                          <span className="font-semibold">Correction défensive :</span> {mf.remediationAdvice}
+                        </div>
+                      )}
+                      {!isReadOnly && (
+                        <div className="flex flex-col sm:flex-row gap-2 rounded-lg border border-slate-800 bg-[#090e18] p-3">
+                          <select
+                            aria-label={`Statut de remédiation pour ${mf.id}`}
+                            value={draft.status}
+                            onChange={(e) =>
+                              setRemediationDrafts((prev) => ({
+                                ...prev,
+                                [mf.id]: {
+                                  status: e.target.value as FindingRemediationStatus,
+                                  note: draft.note,
+                                },
+                              }))
+                            }
+                            className="rounded-md border border-slate-700/80 bg-[#0e1420] text-slate-100 px-2.5 py-1.5 text-xs"
+                          >
+                            <option value="open">À corriger</option>
+                            <option value="in_progress">En cours</option>
+                            <option value="fixed">Corrigé</option>
+                            <option value="accepted_risk">Risque accepté</option>
+                          </select>
+                          <input
+                            value={draft.note}
+                            onChange={(e) =>
+                              setRemediationDrafts((prev) => ({
+                                ...prev,
+                                [mf.id]: {
+                                  status: draft.status,
+                                  note: e.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="Note de suivi ou ticket interne…"
+                            className="flex-1 rounded-md border border-slate-700/80 bg-[#0e1420] text-slate-100 placeholder:text-slate-500 px-2.5 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={!isAuthorizationApproved || busyAction === `rem_${mf.id}`}
+                            onClick={() => void saveRemediation(mf.id)}
+                            className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer"
+                          >
+                            Enregistrer
+                          </button>
+                        </div>
+                      )}
+                      <div className="rounded-lg border border-slate-800/80 bg-[#070a11] p-3 space-y-2">
+                        <div className="font-semibold text-slate-300">
+                          Commentaires d’équipe ({comments.length})
+                        </div>
+                        {comments.map((cmt) => (
+                          <div
+                            key={cmt.id}
+                            className="rounded border border-slate-800 bg-[#0e1420] px-2.5 py-1.5"
+                          >
+                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                              <span className="font-semibold text-slate-200">{cmt.authorName}</span>
+                              <span className="font-mono tabular-nums">
+                                {new Date(cmt.createdAt).toLocaleString('fr-FR')}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-slate-300">{cmt.content}</p>
+                          </div>
+                        ))}
+                        {!isReadOnly && (
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                              value={cmtDraft}
+                              onChange={(e) =>
+                                setCommentDrafts((prev) => ({ ...prev, [mf.id]: e.target.value }))
+                              }
+                              placeholder="Ajouter une note d’équipe…"
+                              className="flex-1 rounded-md border border-slate-700/80 bg-[#0e1420] text-slate-100 placeholder:text-slate-500 px-2.5 py-1.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={cmtDraft.trim().length < 2 || busyAction === `cmt_${mf.id}`}
+                              onClick={() => void submitFindingComment(mf.id)}
+                              className="rounded-md border border-slate-700 bg-[#0e1420] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                            >
+                              Commenter
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
           {/* Raw Observations Annex */}
           {mission.rawImportedFindings.length > 0 && (
             <div className="bg-[#0e1420] border border-slate-800 rounded-lg overflow-hidden">
@@ -2070,10 +2819,22 @@ export function MissionWorkspace({
                         <td className="py-2.5 px-4 font-mono text-slate-400 whitespace-nowrap">{r.id}</td>
                         <td className="py-2.5 px-4 font-mono text-slate-300 whitespace-nowrap">{r.sourceTool}</td>
                         <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">{classifySecurityFinding(r)}</td>
-                        <td className="py-2.5 px-4 font-medium text-white">{r.title}</td>
+                        <td className="py-2.5 px-4 font-medium text-white">
+                          <div>{r.title}</div>
+                          {r.cvssScore !== undefined && (
+                            <div className="mt-0.5 font-mono text-[11px] text-emerald-400 tabular-nums">
+                              CVSS {r.cvssScore.toFixed(1)}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-2.5 px-4 font-mono text-slate-300 whitespace-nowrap">{r.portOrPath}</td>
                         <td className="py-2.5 px-4 text-slate-300">
                           <div>{r.evidence}</div>
+                          {r.remediationAdvice && (
+                            <div className="mt-1 text-emerald-400">
+                              Correction : {r.remediationAdvice}
+                            </div>
+                          )}
                           {r.confidence && <div className="mt-1 text-slate-400">Confiance source : {r.confidence}</div>}
                           {r.sourceRecommendation && <div className="mt-1 text-emerald-400">Piste du scanner : {r.sourceRecommendation}</div>}
                           {(r.affectedLocations?.length ?? 0) > 0 && (
@@ -2177,6 +2938,82 @@ export function MissionWorkspace({
                 </div>
               ))}
             </div>
+
+            {/* Posture Evolution History Chart */}
+            {(mission.postureHistory?.length ?? 0) > 0 && (
+              <div className="pt-4 border-t border-slate-800 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white">Évolution historique du score de posture</span>
+                  <span className="font-mono tabular-nums text-slate-400">
+                    {mission.postureHistory!.length} relevé(s)
+                  </span>
+                </div>
+                {(() => {
+                  const history = mission.postureHistory!;
+                  const width = 640;
+                  const height = 110;
+                  const padX = 16;
+                  const padY = 14;
+                  const innerW = width - padX * 2;
+                  const innerH = height - padY * 2;
+                  const coords = history.map((pt, idx) => {
+                    const x =
+                      history.length === 1
+                        ? width / 2
+                        : padX + (idx / (history.length - 1)) * innerW;
+                    const y = padY + ((100 - pt.score) / 100) * innerH;
+                    return { x, y, pt };
+                  });
+                  const linePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+                  return (
+                    <div className="rounded-lg border border-slate-800 bg-[#090e18] p-3">
+                      <svg
+                        viewBox={`0 0 ${width} ${height}`}
+                        className="w-full h-28 overflow-visible"
+                        role="img"
+                        aria-label="Graphique d’évolution du score de posture"
+                      >
+                        <line x1={padX} y1={padY} x2={width - padX} y2={padY} stroke="#1e293b" strokeDasharray="3 3" />
+                        <line x1={padX} y1={padY + innerH / 2} x2={width - padX} y2={padY + innerH / 2} stroke="#1e293b" strokeDasharray="3 3" />
+                        <line x1={padX} y1={height - padY} x2={width - padX} y2={height - padY} stroke="#1e293b" />
+                        {coords.length >= 2 && (
+                          <polyline
+                            fill="none"
+                            stroke="#3b82f6"
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={linePoints}
+                          />
+                        )}
+                        {coords.map((c, idx) => (
+                          <g key={idx}>
+                            <circle cx={c.x} cy={c.y} r="4" fill="#10b981" stroke="#090e18" strokeWidth="1.5" />
+                            <text
+                              x={c.x}
+                              y={Math.max(11, c.y - 8)}
+                              textAnchor="middle"
+                              fill="#e2e8f0"
+                              fontSize="10"
+                              fontFamily="monospace"
+                            >
+                              {c.pt.score}
+                            </text>
+                          </g>
+                        ))}
+                      </svg>
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-slate-400">
+                        {history.slice(-4).map((snap, idx) => (
+                          <span key={idx}>
+                            {new Date(snap.recordedAt).toLocaleString('fr-FR')} : {snap.score}/100 ({snap.activeFindings} actif(s), {snap.fixedFindings} corrigé(s))
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
           </div>
 
           {/* OWASP Top 10 (2021) / ASVS Compliance Matrix */}
@@ -2297,6 +3134,233 @@ export function MissionWorkspace({
                 </div>
               );
             })}
+          </div>
+
+          {/* OWASP WSTG v4.2 Audit Worksheet */}
+          <div className="bg-[#0e1420] border border-slate-800 rounded-lg divide-y divide-slate-800">
+            <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-emerald-400" />
+                  <span>Feuille de contrôle méthodologique OWASP WSTG v4.2</span>
+                </h3>
+                <p className="mt-1 text-xs text-slate-400">
+                  Suivi structuré des points de vérification web non destructifs (authentification, sessions, IDOR, SSRF, CSP/SRI, journalisation).
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="rounded-md border border-slate-700 bg-[#090e18] px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums text-slate-200">
+                  {wstgCompletedCount} / {WSTG_AUDIT_ITEMS.length} vérifiés
+                </span>
+                <select
+                  aria-label="Filtrer la feuille WSTG par domaine"
+                  value={wstgDomainFilter}
+                  onChange={(e) => setWstgDomainFilter(e.target.value)}
+                  className="rounded-md border border-slate-700/80 bg-[#090e18] px-2.5 py-1.5 text-xs text-slate-100"
+                >
+                  <option value="all">Tous les domaines</option>
+                  {wstgDomains.map((domain) => (
+                    <option key={domain} value={domain}>
+                      {domain}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {WSTG_AUDIT_ITEMS.filter(
+              (item) => wstgDomainFilter === 'all' || item.domain === wstgDomainFilter,
+            ).map((item) => {
+              const saved = mission.wstgChecklist?.[item.id];
+              const effectiveStatus: WstgTestStatus = saved?.status ?? 'not_tested';
+              const draft = wstgDrafts[item.id] ?? {
+                status: effectiveStatus,
+                note: saved?.note ?? '',
+              };
+              const wstgBadges: Record<WstgTestStatus, { label: string; cls: string }> = {
+                not_tested: { label: 'Non testé', cls: 'bg-slate-800 text-slate-300 border-slate-700' },
+                passed: { label: 'Conforme', cls: 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40' },
+                issue_found: { label: 'Anomalie détectée', cls: 'bg-red-950/60 text-red-300 border-red-500/40' },
+                not_applicable: { label: 'Non applicable', cls: 'bg-[#090e18] text-slate-400 border-slate-700' },
+              };
+              const badge = wstgBadges[effectiveStatus];
+
+              return (
+                <div key={item.id} className="p-6 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-mono text-xs font-bold text-white bg-[#090e18] border border-slate-700 rounded px-2 py-0.5">
+                        {item.code}
+                      </span>
+                      <span className="text-xs text-slate-400">{item.domain}</span>
+                      <span className={`rounded border px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                    {saved?.updatedBy && (
+                      <span className="text-[11px] text-slate-500">
+                        {saved.updatedBy} · {new Date(saved.updatedAt).toLocaleDateString('fr-FR')}
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <h4 className="text-sm font-semibold text-white">{item.title}</h4>
+                    <p className="mt-1 text-xs text-slate-300 leading-relaxed">{item.objective}</p>
+                    <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                      <div className="rounded border border-slate-800 bg-[#090e18] px-3 py-2 text-slate-300">
+                        <span className="font-semibold text-blue-300">Méthode sûre :</span>{' '}
+                        {item.defensiveCheckMethod}
+                      </div>
+                      <div className="rounded border border-slate-800 bg-[#090e18] px-3 py-2 text-slate-300">
+                        <span className="font-semibold text-emerald-400">Standard défensif :</span>{' '}
+                        {item.remediationStandard}
+                      </div>
+                    </div>
+                  </div>
+
+                  {!isReadOnly ? (
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1 text-xs">
+                      <select
+                        aria-label={`Statut WSTG ${item.code}`}
+                        value={draft.status}
+                        onChange={(e) =>
+                          setWstgDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: {
+                              status: e.target.value as WstgTestStatus,
+                              note: draft.note,
+                            },
+                          }))
+                        }
+                        className="rounded-md border border-slate-700/80 bg-[#090e18] text-slate-100 px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="not_tested">Non testé</option>
+                        <option value="passed">Conforme</option>
+                        <option value="issue_found">Anomalie détectée</option>
+                        <option value="not_applicable">Non applicable</option>
+                      </select>
+                      <input
+                        value={draft.note}
+                        onChange={(e) =>
+                          setWstgDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: {
+                              status: draft.status,
+                              note: e.target.value,
+                            },
+                          }))
+                        }
+                        placeholder="Observations de test ou référence au constat…"
+                        className="flex-1 rounded-md border border-slate-700/80 bg-[#090e18] text-slate-100 placeholder:text-slate-500 px-2.5 py-1.5 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyAction === `wstg_${item.id}`}
+                        onClick={() => void saveWstgItem(item.id)}
+                        className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer"
+                      >
+                        Enregistrer
+                      </button>
+                    </div>
+                  ) : (
+                    saved?.note && <p className="text-xs text-slate-400">{saved.note}</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Tailored Defensive Hardening Sheet */}
+          <div className="bg-[#0e1420] border border-slate-800 rounded-lg p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-blue-400" />
+                  <span>Feuille de durcissement défensif (prête à appliquer)</span>
+                </h3>
+                <p className="mt-1 text-xs text-slate-400">
+                  Correctifs de configuration générés dynamiquement selon les observations passives, cookies, CORS et TLS de cette mission.
+                </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-700 bg-[#090e18] p-1 text-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setHardeningStack('nginx')}
+                  className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
+                    hardeningStack === 'nginx'
+                      ? 'bg-[#162033] text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Nginx / Proxy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHardeningStack('express')}
+                  className={`rounded-md px-3 py-1 font-medium transition-colors cursor-pointer ${
+                    hardeningStack === 'express'
+                      ? 'bg-[#162033] text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Node / Express
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              {hardeningBlocks.map((block) => {
+                const code =
+                  hardeningStack === 'nginx' ? block.nginxSnippet : block.expressSnippet;
+                const copied = copiedHardeningId === block.id;
+                return (
+                  <div
+                    key={block.id}
+                    className="rounded-lg border border-slate-800 bg-[#090e18] p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <Wrench className="w-3.5 h-3.5 text-slate-400" />
+                        <span className="text-xs font-semibold text-white">{block.title}</span>
+                        <span
+                          className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+                            block.priority === 'Haute'
+                              ? 'border-red-500/40 bg-red-950/50 text-red-300'
+                              : block.priority === 'Moyenne'
+                                ? 'border-amber-500/40 bg-amber-950/50 text-amber-300'
+                                : 'border-slate-700 bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          Priorité {block.priority}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void copyHardeningSnippet(block.id, code)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#0e1420] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                      >
+                        {copied ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span className="text-emerald-300">Copié</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copier</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-400">{block.reason}</p>
+                    <pre className="overflow-x-auto rounded-md border border-slate-800 bg-[#070a11] p-3 text-xs font-mono text-emerald-200">
+                      {code}
+                    </pre>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

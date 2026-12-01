@@ -184,6 +184,12 @@ export interface EvaluatedOwaspControl {
 }
 
 function findMatchingOwaspId(raw: RawScanFinding, aiRiskType?: string): string {
+  if (raw.owaspCategory) {
+    const codeMatch = raw.owaspCategory.toUpperCase().match(/A(?:0[1-9]|10)/);
+    if (codeMatch && OWASP_TOP10_CATALOG.some((def) => def.id === codeMatch[0])) {
+      return codeMatch[0];
+    }
+  }
   const haystack = `${raw.title} ${raw.category} ${raw.cveOrCwe ?? ''} ${raw.evidence}`;
   for (const def of OWASP_TOP10_CATALOG) {
     if (def.matchPatterns.test(haystack)) {

@@ -7,18 +7,28 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import type {
   AiChatMessage,
+  AuditFindingSeverity,
   AuditMission,
   AuthorizationRigor,
+  FindingComment,
   FindingRemediationStatus,
   OwaspControlStatus,
+  PostureSnapshot,
   RawScanFinding,
   ReadinessChecklistKey,
   ScanExecution,
   ScanProfileId,
   UserProfile,
   UserRole,
+  WstgTestStatus,
 } from '@shared/types/audit';
-import { OWASP_TOP10_CATALOG, READINESS_ITEMS } from '@shared/owaspCatalog';
+import {
+  computeMissionSecurityPosture,
+  OWASP_TOP10_CATALOG,
+  READINESS_ITEMS,
+} from '@shared/owaspCatalog';
+import { computeCvssV31, parseCvssV31Vector } from '@shared/cvss';
+import { WSTG_AUDIT_ITEMS } from '@shared/cyberKnowledgeBase';
 import {
   isAuthorizationWindowActive,
   isAuthorizationWindowExpired,
@@ -194,6 +204,28 @@ function requireApprovedAuthorization(
   return false;
 }
 
+function appendPostureSnapshot(mission: AuditMission): void {
+  const posture = computeMissionSecurityPosture(mission);
+  const existing = mission.postureHistory ?? [];
+  const last = existing[existing.length - 1];
+  if (
+    last &&
+    last.score === posture.score &&
+    last.activeFindings === posture.activeFindings &&
+    last.fixedFindings === posture.fixedFindings
+  ) {
+    return;
+  }
+  const snapshot: PostureSnapshot = {
+    recordedAt: new Date().toISOString(),
+    score: posture.score,
+    grade: posture.grade,
+    activeFindings: posture.activeFindings,
+    fixedFindings: posture.fixedFindings,
+  };
+  mission.postureHistory = [...existing.slice(-29), snapshot];
+}
+
 function ensureRuntimeSecuritySecrets(): void {
   const hasEncryptionKey = (process.env.AUDIT_ENCRYPTION_KEY?.trim().length ?? 0) >= 32;
   const hasSessionSecret = (process.env.AUDIT_SESSION_SECRET?.trim().length ?? 0) >= 32;
@@ -256,7 +288,7 @@ async function startServer() {
     if (origin && allowedOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
       res.setHeader('Vary', 'Origin');
     }
 
@@ -1086,6 +1118,7 @@ async function startServer() {
         // Replace previous passive_recon findings if re-run
         const nonPassive = mission.rawImportedFindings.filter((f) => f.sourceTool !== 'passive_recon');
         mission.rawImportedFindings = [...findings, ...nonPassive];
+        appendPostureSnapshot(mission);
         updateMissionRecord(mission);
 
         appendAuditLog({
@@ -1275,6 +1308,7 @@ async function startServer() {
           latest.rawImportedFindings = [...findings, ...nonSafe];
           latest.status = 'en_cours';
           latest.updatedAt = new Date().toISOString();
+          appendPostureSnapshot(latest);
           updateMissionRecord(latest);
 
           appendAuditLog({
@@ -1419,6 +1453,7 @@ async function startServer() {
         mission.rawImportedFindings = mergeResult.findings;
         mission.status = 'en_cours';
         mission.updatedAt = new Date().toISOString();
+        appendPostureSnapshot(mission);
         updateMissionRecord(mission);
 
         appendAuditLog({
@@ -1479,6 +1514,7 @@ async function startServer() {
         mission.aiInterpretation = interpretation;
         mission.status = 'terminee';
         mission.updatedAt = new Date().toISOString();
+        appendPostureSnapshot(mission);
         updateMissionRecord(mission);
 
         appendAuditLog({
@@ -1531,6 +1567,7 @@ async function startServer() {
       };
       mission.remediations = nextRemediations;
       mission.updatedAt = new Date().toISOString();
+      appendPostureSnapshot(mission);
       updateMissionRecord(mission);
 
       appendAuditLog({
@@ -1651,6 +1688,318 @@ async function startServer() {
         target: `${mission.targetUrl} (${definition.code})`,
         authorizationRef: mission.authorizationRef,
         details: `Contrôle ${definition.code} (${definition.title}) -> ${status}${note ? ` : ${note}` : ''}`,
+      });
+
+      res.json({ mission });
+    },
+  );
+
+  // Manual vulnerability documentation with CVSS v3.1 scoring
+  app.post(
+    '/api/missions/:id/findings',
+    requireAuth,
+    requireRole(['admin', 'consultant']),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+      if (!requireApprovedAuthorization(mission, actor, 'MANUAL_FINDING', res)) return;
+
+      const body = req.body as {
+        title?: unknown;
+        category?: unknown;
+        portOrPath?: unknown;
+        evidence?: unknown;
+        cveOrCwe?: unknown;
+        owaspCategory?: unknown;
+        remediationAdvice?: unknown;
+        cvssVector?: unknown;
+        rawSeverity?: unknown;
+      };
+
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 180) : '';
+      const category = typeof body.category === 'string' && body.category.trim()
+        ? body.category.trim().slice(0, 80)
+        : 'Vulnérabilité applicative';
+      const portOrPath = typeof body.portOrPath === 'string' && body.portOrPath.trim()
+        ? body.portOrPath.trim().slice(0, 240)
+        : '/';
+      const evidence = typeof body.evidence === 'string' ? body.evidence.trim().slice(0, 3000) : '';
+      const cveOrCwe = typeof body.cveOrCwe === 'string' ? body.cveOrCwe.trim().slice(0, 60) : '';
+      const owaspCategory = typeof body.owaspCategory === 'string'
+        ? body.owaspCategory.trim().slice(0, 40)
+        : '';
+      const remediationAdvice = typeof body.remediationAdvice === 'string'
+        ? body.remediationAdvice.trim().slice(0, 2000)
+        : '';
+      const cvssVectorInput = typeof body.cvssVector === 'string' ? body.cvssVector.trim() : '';
+
+      if (title.length < 3 || evidence.length < 5) {
+        res.status(400).json({
+          error: 'Le titre (min. 3 car.) et la constatation technique (min. 5 car.) sont obligatoires.',
+        });
+        return;
+      }
+
+      let cvssScore: number | undefined;
+      let cvssVector: string | undefined;
+      let rawSeverity: AuditFindingSeverity = 'Moyen';
+
+      if (cvssVectorInput) {
+        const parsedMetrics = parseCvssV31Vector(cvssVectorInput);
+        if (!parsedMetrics) {
+          res.status(400).json({ error: 'Vecteur CVSS v3.1 invalide.' });
+          return;
+        }
+        const result = computeCvssV31(parsedMetrics);
+        cvssScore = result.score;
+        cvssVector = result.vector;
+        rawSeverity = result.severity;
+      } else {
+        const validSeverities: AuditFindingSeverity[] = [
+          'Critique',
+          'Élevé',
+          'Moyen',
+          'Faible',
+          'Informatif',
+        ];
+        if (typeof body.rawSeverity === 'string') {
+          const matched = validSeverities.find((s) => s === body.rawSeverity);
+          if (matched) rawSeverity = matched;
+        }
+      }
+
+      const newFinding: RawScanFinding = {
+        id: `MAN-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+        sourceTool: 'manual',
+        title,
+        category,
+        rawSeverity,
+        portOrPath,
+        evidence,
+        ...(cveOrCwe ? { cveOrCwe } : {}),
+        ...(owaspCategory ? { owaspCategory } : {}),
+        ...(remediationAdvice ? { remediationAdvice } : {}),
+        ...(cvssScore !== undefined ? { cvssScore } : {}),
+        ...(cvssVector ? { cvssVector } : {}),
+        createdBy: actor.name,
+        createdAt: new Date().toISOString(),
+      };
+
+      const scopeCheck = validateFindingsAgainstScope(
+        [newFinding],
+        mission.authorizedDomains,
+        mission.exclusions,
+      );
+      if (!scopeCheck.valid) {
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'OUT_OF_SCOPE_MANUAL_FINDING_BLOCKED',
+          missionId: mission.id,
+          target: portOrPath,
+          authorizationRef: mission.authorizationRef,
+          details: scopeCheck.reason || 'Constat manuel refusé : cible hors périmètre.',
+        });
+        res.status(403).json({ error: scopeCheck.reason });
+        return;
+      }
+
+      mission.rawImportedFindings = [newFinding, ...mission.rawImportedFindings];
+      if (mission.status === 'planifiee') {
+        mission.status = 'en_cours';
+      }
+      mission.updatedAt = new Date().toISOString();
+      appendPostureSnapshot(mission);
+      updateMissionRecord(mission);
+
+      appendAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'MANUAL_FINDING_ADDED',
+        missionId: mission.id,
+        target: `${mission.targetUrl} (${portOrPath})`,
+        authorizationRef: mission.authorizationRef,
+        details: `Constat manuel ${newFinding.id} (${rawSeverity}${cvssScore !== undefined ? ` · CVSS ${cvssScore.toFixed(1)}` : ''}) : ${title}`,
+      });
+
+      res.status(201).json({ mission, finding: newFinding });
+    },
+  );
+
+  app.delete(
+    '/api/missions/:id/findings/:findingId',
+    requireAuth,
+    requireRole(['admin', 'consultant']),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+      if (!requireApprovedAuthorization(mission, actor, 'MANUAL_FINDING_DELETE', res)) return;
+
+      const findingId = String(req.params.findingId).trim();
+      const target = mission.rawImportedFindings.find((f) => f.id === findingId);
+      if (!target) {
+        res.status(404).json({ error: 'Constat introuvable.' });
+        return;
+      }
+      if (target.sourceTool !== 'manual') {
+        res.status(400).json({ error: 'Seuls les constats saisis manuellement peuvent être supprimés.' });
+        return;
+      }
+
+      mission.rawImportedFindings = mission.rawImportedFindings.filter((f) => f.id !== findingId);
+      if (mission.remediations?.[findingId]) {
+        const nextRem = { ...mission.remediations };
+        delete nextRem[findingId];
+        mission.remediations = nextRem;
+      }
+      if (mission.findingComments?.[findingId]) {
+        const nextComments = { ...mission.findingComments };
+        delete nextComments[findingId];
+        mission.findingComments = nextComments;
+      }
+      mission.updatedAt = new Date().toISOString();
+      appendPostureSnapshot(mission);
+      updateMissionRecord(mission);
+
+      appendAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'MANUAL_FINDING_DELETED',
+        missionId: mission.id,
+        target: `${mission.targetUrl} (${findingId})`,
+        authorizationRef: mission.authorizationRef,
+        details: `Constat manuel ${findingId} supprimé : ${target.title}`,
+      });
+
+      res.json({ mission });
+    },
+  );
+
+  // Collaborative finding comments
+  app.post(
+    '/api/missions/:id/findings/:findingId/comments',
+    requireAuth,
+    requireRole(['admin', 'consultant']),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+
+      const findingId = String(req.params.findingId).trim();
+      const existsInRaw = mission.rawImportedFindings.some((f) => f.id === findingId);
+      const existsInAi = (mission.aiInterpretation?.findings ?? []).some(
+        (f) => f.findingId === findingId,
+      );
+      if (!existsInRaw && !existsInAi) {
+        res.status(404).json({ error: 'Constat associé introuvable.' });
+        return;
+      }
+
+      const body = req.body as { content?: unknown };
+      const content = typeof body.content === 'string' ? body.content.trim() : '';
+      if (content.length < 2 || content.length > 1000) {
+        res.status(400).json({ error: 'Le commentaire doit contenir entre 2 et 1 000 caractères.' });
+        return;
+      }
+
+      const comment: FindingComment = {
+        id: `cmt-${crypto.randomUUID().slice(0, 8)}`,
+        findingId,
+        authorId: actor.id,
+        authorName: actor.name,
+        authorRole: actor.role,
+        content,
+        createdAt: new Date().toISOString(),
+      };
+
+      const existingComments = mission.findingComments?.[findingId] ?? [];
+      mission.findingComments = {
+        ...(mission.findingComments ?? {}),
+        [findingId]: [...existingComments.slice(-49), comment],
+      };
+      mission.updatedAt = comment.createdAt;
+      updateMissionRecord(mission);
+
+      appendAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'FINDING_COMMENT_ADDED',
+        missionId: mission.id,
+        target: `${mission.targetUrl} (${findingId})`,
+        authorizationRef: mission.authorizationRef,
+        details: `Note collaborative ajoutée sur ${findingId}.`,
+      });
+
+      res.status(201).json({ mission, comment });
+    },
+  );
+
+  // OWASP WSTG v4.2 methodology worksheet
+  app.patch(
+    '/api/missions/:id/wstg/:itemId',
+    requireAuth,
+    requireRole(['admin', 'consultant']),
+    (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+
+      const itemId = String(req.params.itemId).trim().toUpperCase();
+      const definition = WSTG_AUDIT_ITEMS.find((item) => item.id === itemId);
+      if (!definition) {
+        res.status(404).json({ error: 'Point de contrôle WSTG introuvable.' });
+        return;
+      }
+
+      const body = req.body as { status?: unknown; note?: unknown };
+      const validStatuses: WstgTestStatus[] = [
+        'not_tested',
+        'passed',
+        'issue_found',
+        'not_applicable',
+      ];
+      const status = validStatuses.find((candidate) => candidate === body.status);
+      if (!status) {
+        res.status(400).json({ error: 'Statut WSTG invalide.' });
+        return;
+      }
+
+      const note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) : '';
+      const now = new Date().toISOString();
+      mission.wstgChecklist = {
+        ...(mission.wstgChecklist ?? {}),
+        [itemId]: {
+          status,
+          ...(note ? { note } : {}),
+          updatedBy: actor.name,
+          updatedAt: now,
+        },
+      };
+      mission.updatedAt = now;
+      updateMissionRecord(mission);
+
+      appendAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'WSTG_CHECKPOINT_UPDATED',
+        missionId: mission.id,
+        target: `${mission.targetUrl} (${definition.code})`,
+        authorizationRef: mission.authorizationRef,
+        details: `Feuille WSTG ${definition.code} (${definition.title}) -> ${status}${note ? ` : ${note}` : ''}`,
       });
 
       res.json({ mission });
