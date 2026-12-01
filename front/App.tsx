@@ -6,9 +6,9 @@ import {
   LogOut,
   Menu,
   Plus,
+  RotateCcw,
   Scale,
   ScrollText,
-  Shield,
   Users,
   X,
 } from 'lucide-react';
@@ -21,6 +21,7 @@ import { MissionWorkspace } from './components/MissionWorkspace';
 import { AuditLogView } from './components/AuditLogView';
 import { ComplianceDocsView } from './components/ComplianceDocsView';
 import { UsersManagementView } from './components/UsersManagementView';
+import { DevMiainaSignature, IntroSplash, VigieAuditLogo } from './components/BrandMarks';
 
 type AppRoute = 'missions' | 'new_mission' | 'workspace' | 'audit_logs' | 'users' | 'compliance';
 
@@ -40,6 +41,8 @@ export default function App() {
   const [route, setRoute] = useState<AppRoute>('missions');
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [replaySplashCount, setReplaySplashCount] = useState(0);
 
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -161,30 +164,37 @@ export default function App() {
   if (!session) {
     if (!authStatus) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-50 px-6">
-          {authError ? (
-            <div role="alert" className="max-w-md rounded-lg border border-red-200 bg-white p-6 text-center space-y-3">
-              <div className="text-sm font-medium text-red-700">{authError}</div>
-              <button
-                type="button"
-                onClick={() => void loadAuthStatus()}
-                className="inline-flex items-center justify-center rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer"
-              >
-                Réessayer
-              </button>
-            </div>
-          ) : (
-            <div className="text-sm text-slate-500">Vérification de la session…</div>
-          )}
-        </div>
+        <>
+          <IntroSplash key={replaySplashCount} forceShow={replaySplashCount > 0} />
+          <div className="min-h-screen flex items-center justify-center bg-[#080b12] px-6">
+            {authError ? (
+              <div role="alert" className="max-w-md rounded-lg border border-red-500/40 bg-[#0e1420] p-6 text-center space-y-3">
+                <div className="text-sm font-medium text-red-300">{authError}</div>
+                <button
+                  type="button"
+                  onClick={() => void loadAuthStatus()}
+                  className="inline-flex items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-500 cursor-pointer"
+                >
+                  Réessayer
+                </button>
+              </div>
+            ) : (
+              <div className="text-sm text-slate-400">Vérification de la session…</div>
+            )}
+          </div>
+        </>
       );
     }
 
     return (
-      <LoginView
-        requiresSetup={authStatus.requiresSetup}
-        onAuthenticated={(sess) => void handleAuthenticated(sess)}
-      />
+      <>
+        <IntroSplash key={replaySplashCount} forceShow={replaySplashCount > 0} />
+        <LoginView
+          requiresSetup={authStatus.requiresSetup}
+          onAuthenticated={(sess) => void handleAuthenticated(sess)}
+          onReplayIntro={() => setReplaySplashCount((c) => c + 1)}
+        />
+      </>
     );
   }
 
@@ -221,31 +231,31 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex bg-[#080b12] text-slate-100">
+      <IntroSplash key={replaySplashCount} forceShow={replaySplashCount > 0} />
+
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+          className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs lg:hidden"
         />
       )}
 
       {/* Application Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-[248px] flex-col justify-between overflow-y-auto border-r border-slate-800 bg-slate-900 text-slate-300 transition-transform duration-200 lg:fixed lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-[248px] flex-col justify-between overflow-y-auto border-r border-slate-800/90 bg-[#0b101b] text-slate-300 transition-transform duration-200 lg:fixed lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="flex h-14 items-center justify-between border-b border-slate-800 px-5">
+          <div className="flex h-14 items-center justify-between border-b border-slate-800/90 px-5">
             <button
               type="button"
               onClick={() => navigate('missions')}
               className="flex items-center gap-2.5 text-left cursor-pointer whitespace-nowrap"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-white">
-                <Shield className="h-4 w-4" strokeWidth={2.2} />
-              </span>
+              <VigieAuditLogo size={30} className="shrink-0" />
               <span className="font-display text-[15px] font-semibold tracking-tight text-white">
                 VigieAudit
               </span>
@@ -278,8 +288,8 @@ export default function App() {
                     onClick={() => navigate(item.id)}
                     className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       active
-                        ? 'bg-slate-800 text-white'
-                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
+                        ? 'bg-[#131c2e] text-white border border-slate-700/80'
+                        : 'text-slate-400 border border-transparent hover:bg-[#111827] hover:text-slate-100'
                     }`}
                   >
                     <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-blue-400' : 'text-slate-500'}`} />
@@ -290,8 +300,8 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Signed-in account & sign out */}
-        <div className="border-t border-slate-800 p-4 space-y-2.5">
+        {/* Signed-in account, sign out & DevMiaina attribution */}
+        <div className="border-t border-slate-800/90 p-4 space-y-3">
           <div className="min-w-0">
             <div className="truncate text-xs font-medium text-white">{session.user.name}</div>
             <div className="mt-0.5 truncate text-[11px] text-slate-400">
@@ -307,7 +317,7 @@ export default function App() {
                 setNewPassword('');
                 setPasswordModalOpen(true);
               }}
-              className="flex items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/40 px-2.5 py-2 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-1.5 rounded-md border border-slate-800 bg-[#0e1524] px-2.5 py-2 text-[11px] font-medium text-slate-200 transition-colors hover:border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
             >
               <KeyRound className="h-3 w-3 shrink-0" />
               <span>Mot de passe</span>
@@ -315,10 +325,21 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="flex items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-2 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-1.5 rounded-md border border-slate-800 bg-[#0e1524] px-2.5 py-2 text-[11px] font-medium text-slate-200 transition-colors hover:border-slate-700 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
             >
               <LogOut className="h-3 w-3 shrink-0" />
               <span>Déconnexion</span>
+            </button>
+          </div>
+          <div className="pt-2.5 border-t border-slate-800/70 flex items-center justify-between gap-2">
+            <DevMiainaSignature compact />
+            <button
+              type="button"
+              title="Rejouer l'animation du logo VA"
+              onClick={() => setReplaySplashCount((c) => c + 1)}
+              className="rounded border border-slate-800 bg-[#0e1524] p-1.5 text-slate-400 hover:text-blue-400 hover:border-slate-700 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
             </button>
           </div>
         </div>
@@ -327,19 +348,19 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col lg:ml-[248px]">
         {/* Top Bar Contract: Breadcrumb on left, 1 primary CTA on right */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-slate-200 bg-white px-4 sm:px-8">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-slate-800/90 bg-[#0b101b]/95 backdrop-blur-xs px-4 sm:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               aria-label="Ouvrir le menu"
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded-md p-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 lg:hidden cursor-pointer"
+              className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white lg:hidden cursor-pointer"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="truncate text-sm font-medium text-slate-700">
-              <span className="text-slate-400">VigieAudit / </span>
-              <span className="text-slate-900">{breadcrumbText}</span>
+            <div className="truncate text-sm font-medium text-slate-300">
+              <span className="text-slate-500">VigieAudit / </span>
+              <span className="text-slate-100">{breadcrumbText}</span>
             </div>
           </div>
 
@@ -348,7 +369,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigate('new_mission')}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>Nouvelle mission</span>
@@ -400,28 +421,28 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="own-pw-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
         >
           <form
             onSubmit={(e) => void handleChangeOwnPassword(e)}
-            className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 space-y-4 shadow-xl"
+            className="w-full max-w-md rounded-lg border border-slate-800 bg-[#0e1420] p-6 space-y-4 shadow-2xl"
           >
-            <h3 id="own-pw-title" className="text-base font-semibold text-slate-900">
+            <h3 id="own-pw-title" className="text-base font-semibold text-white">
               Changer mon mot de passe
             </h3>
             {passwordMsg && (
               <div
                 className={`rounded-md border px-3 py-2 text-xs font-medium ${
                   passwordMsg.type === 'ok'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                    : 'border-red-200 bg-red-50 text-red-800'
+                    ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-200'
+                    : 'border-red-500/40 bg-red-950/50 text-red-200'
                 }`}
               >
                 {passwordMsg.text}
               </div>
             )}
             <div>
-              <label htmlFor="own-current-pw" className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="own-current-pw" className="block text-xs font-medium text-slate-300 mb-1">
                 Mot de passe actuel *
               </label>
               <input
@@ -430,11 +451,11 @@ export default function App() {
                 required
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
+                className="w-full rounded-md border border-slate-700/80 bg-[#090e18] px-3 py-2 text-sm text-slate-100 focus:border-blue-500 focus:outline-none"
               />
             </div>
             <div>
-              <label htmlFor="own-new-pw" className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="own-new-pw" className="block text-xs font-medium text-slate-300 mb-1">
                 Nouveau mot de passe *
               </label>
               <input
@@ -445,21 +466,21 @@ export default function App() {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="8 caractères minimum"
-                className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
+                className="w-full rounded-md border border-slate-700/80 bg-[#090e18] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
               />
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setPasswordModalOpen(false)}
-                className="rounded-md border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer"
+                className="rounded-md border border-slate-700 bg-[#090e18] px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
               >
                 Fermer
               </button>
               <button
                 type="submit"
                 disabled={passwordSaving}
-                className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
+                className="rounded-md bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer"
               >
                 {passwordSaving ? 'Mise à jour…' : 'Mettre à jour'}
               </button>

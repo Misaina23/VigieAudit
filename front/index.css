@@ -7,10 +7,14 @@
 }
 
 @layer base {
+  html {
+    color-scheme: dark;
+  }
+
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: #080b12;
+    color: #f1f5f9;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
@@ -26,14 +30,76 @@
   }
 
   ::selection {
-    background: #dbeafe;
-    color: #1e3a8a;
+    background: rgba(59, 130, 246, 0.35);
+    color: #f8fafc;
   }
 
   :focus-visible {
-    outline: 2px solid #1d4ed8;
+    outline: 2px solid #60a5fa;
     outline-offset: 2px;
   }
+}
+
+/* VA intro monogram vector reveal animations (compositor-friendly) */
+@keyframes va-scale-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes va-stroke-draw {
+  0% {
+    stroke-dashoffset: 180;
+    opacity: 0.25;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+@keyframes va-wordmark-up {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.va-intro-emblem {
+  animation: va-scale-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.va-draw-frame {
+  stroke-dasharray: 220;
+  animation: va-stroke-draw 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.va-draw-v {
+  stroke-dasharray: 90;
+  animation: va-stroke-draw 520ms 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.va-draw-a {
+  stroke-dasharray: 90;
+  animation: va-stroke-draw 520ms 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.va-draw-bar {
+  stroke-dasharray: 30;
+  animation: va-stroke-draw 360ms 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.va-intro-wordmark {
+  animation: va-wordmark-up 460ms 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {

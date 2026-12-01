@@ -177,6 +177,9 @@ export function MissionCreationView({
     }
   };
 
+  const inputCls =
+    'w-full px-3 py-2 text-sm bg-[#090e18] border border-slate-700/80 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500';
+
   return (
     <div className="max-w-3xl space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -184,25 +187,24 @@ export function MissionCreationView({
           <button
             type="button"
             onClick={onCancel}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 mb-2 cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white mb-2 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Retour aux missions</span>
           </button>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
             Nouvelle mission et déclaration d’autorisation
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-slate-400">
             Toute cible est vérifiée côté serveur par rapport à la portée déclarée. Les preuves sont chiffrées au repos (AES-256-GCM).
           </p>
         </div>
-
       </div>
 
       {errorMsg && (
         <div
           role="alert"
-          className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800"
+          className="p-4 bg-red-950/50 border border-red-500/40 rounded-lg text-sm text-red-200"
         >
           {errorMsg}
         </div>
@@ -210,22 +212,22 @@ export function MissionCreationView({
 
       <form
         onSubmit={handleSubmit}
-        className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200"
+        className="bg-[#0e1420] border border-slate-800 rounded-lg divide-y divide-slate-800"
       >
         {/* Section 1: Cible & Portée */}
         <div className="p-6 space-y-5">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-white">
               1. Identification de la cible et périmètre (Scope)
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500">
+            <p className="mt-0.5 text-xs text-slate-400">
               Le serveur bloquera strictement toute analyse si l’URL cible ne correspond pas aux domaines autorisés ou touche une exclusion.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="clientName" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="clientName" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Organisation cliente *
               </label>
               <input
@@ -234,12 +236,12 @@ export function MissionCreationView({
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="Ex. Banque Centrale / Société X"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={inputCls}
               />
             </div>
 
             <div>
-              <label htmlFor="consultantName" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="consultantName" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Consultant auditeur *
               </label>
               <input
@@ -247,13 +249,13 @@ export function MissionCreationView({
                 required
                 value={consultantName}
                 onChange={(e) => setConsultantName(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={inputCls}
               />
             </div>
           </div>
 
           <div>
-            <label htmlFor="targetUrl" className="block text-xs font-medium text-slate-700 mb-1.5">
+            <label htmlFor="targetUrl" className="block text-xs font-medium text-slate-300 mb-1.5">
               URL cible principale *
             </label>
             <input
@@ -263,13 +265,13 @@ export function MissionCreationView({
               value={targetUrl}
               onChange={(e) => setTargetUrl(e.target.value)}
               placeholder="https://portail.client.mg"
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+              className={`${inputCls} font-mono`}
             />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="authorizedDomains" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="authorizedDomains" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Domaines / sous-domaines autorisés *
               </label>
               <textarea
@@ -279,13 +281,13 @@ export function MissionCreationView({
                 value={authorizedDomainsText}
                 onChange={(e) => setAuthorizedDomainsText(e.target.value)}
                 placeholder="client.mg, *.client.mg"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={`${inputCls} font-mono`}
               />
               <p className="mt-1 text-xs text-slate-500">Séparés par des virgules ou retours à la ligne.</p>
             </div>
 
             <div>
-              <label htmlFor="exclusions" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="exclusions" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Exclusions explicites (facultatif)
               </label>
               <textarea
@@ -294,7 +296,7 @@ export function MissionCreationView({
                 value={exclusionsText}
                 onChange={(e) => setExclusionsText(e.target.value)}
                 placeholder="/paiement, admin.client.mg"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={`${inputCls} font-mono`}
               />
               <p className="mt-1 text-xs text-slate-500">Chemins ou sous-domaines exclus de l’audit.</p>
             </div>
@@ -305,29 +307,29 @@ export function MissionCreationView({
         <div className="p-6 space-y-5">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-white">
                 2. Preuve d’autorisation explicite
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-400">
                 La preuve est chiffrée côté serveur et reste à examiner. La sélection « document signé » ne valide pas l’authenticité de sa signature.
               </p>
             </div>
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 shrink-0">
-              <Lock className="w-3.5 h-3.5 text-emerald-600" />
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300 shrink-0 whitespace-nowrap">
+              <Lock className="w-3.5 h-3.5 text-emerald-400" />
               <span>Chiffrement AES-256-GCM</span>
             </span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="rigor" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="rigor" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Niveau de preuve retenu *
               </label>
               <select
                 id="rigor"
                 value={authorizationRigor}
                 onChange={(e) => setAuthorizationRigor(e.target.value as AuthorizationRigor)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={inputCls}
               >
                 <option value="signed_document">Lettre de mission / Contrat signé</option>
                 <option value="owner_email">Email formel du propriétaire du domaine</option>
@@ -336,7 +338,7 @@ export function MissionCreationView({
             </div>
 
             <div>
-              <label htmlFor="authRef" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="authRef" className="block text-xs font-medium text-slate-300 mb-1.5">
                 Référence du mandat / contrat *
               </label>
               <input
@@ -345,23 +347,23 @@ export function MissionCreationView({
                 value={authorizationRef}
                 onChange={(e) => setAuthorizationRef(e.target.value)}
                 placeholder="Ex. LETTRE-MISSION-2026-014"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={`${inputCls} font-mono`}
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-medium text-slate-300">
               Début de validité de l’autorisation *
               <input
                 required
                 type="date"
                 value={authorizationStartDate}
                 onChange={(event) => setAuthorizationStartDate(event.target.value)}
-                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={`mt-1 ${inputCls}`}
               />
             </label>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-medium text-slate-300">
               Fin de validité de l’autorisation *
               <input
                 required
@@ -369,21 +371,21 @@ export function MissionCreationView({
                 min={authorizationStartDate || undefined}
                 value={authorizationEndDate}
                 onChange={(event) => setAuthorizationEndDate(event.target.value)}
-                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+                className={`mt-1 ${inputCls}`}
               />
             </label>
-            <p className="md:col-span-2 text-xs text-slate-500">
+            <p className="md:col-span-2 text-xs text-slate-400">
               Les dates doivent correspondre au document signé. Les actions seront bloquées avant le début et après la fin de cette période (jours inclus, selon la date UTC).
             </p>
           </div>
 
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-              <label htmlFor="proofText" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="proofText" className="block text-xs font-medium text-slate-300">
                 Texte réel de l’autorisation ou résumé du mandat *
               </label>
               <div className="flex flex-wrap items-center gap-3">
-                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-900 cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-400 hover:text-blue-300 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
                   <span>Lire TXT / MD / EML</span>
                   <input
@@ -393,7 +395,7 @@ export function MissionCreationView({
                     className="sr-only"
                   />
                 </label>
-                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 cursor-pointer">
                   <FileText className="w-3.5 h-3.5" />
                   <span>Joindre PDF signé (≤ 1,5 Mio)</span>
                   <input
@@ -407,21 +409,21 @@ export function MissionCreationView({
             </div>
 
             {uploadedFileName && (
-              <div className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-600 mr-3">
-                <FileText className="w-3.5 h-3.5 text-sky-600" />
+              <div className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-300 mr-3">
+                <FileText className="w-3.5 h-3.5 text-blue-400" />
                 <span>Texte importé : {uploadedFileName}</span>
               </div>
             )}
 
             {pdfAttachment && (
-              <div className="mb-2 inline-flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-800">
+              <div className="mb-2 inline-flex items-center gap-2 rounded border border-emerald-500/40 bg-emerald-950/50 px-2.5 py-1 text-xs text-emerald-200">
                 <Lock className="w-3.5 h-3.5" />
                 <span>PDF chiffré au dépôt : {pdfAttachment.fileName}</span>
                 <button
                   type="button"
                   aria-label="Retirer le PDF"
                   onClick={() => setPdfAttachment(null)}
-                  className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+                  className="text-emerald-300 hover:text-white cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -435,22 +437,22 @@ export function MissionCreationView({
               value={proofText}
               onChange={(e) => setProofText(e.target.value)}
               placeholder="Collez le texte réel de l’email, du mandat signé ou de l’attestation. Le vérificateur doit comparer ce contenu à la portée déclarée…"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+              className={inputCls}
             />
           </div>
 
           {directoryUsers.length > 0 && (
-            <div className="pt-2 border-t border-slate-100">
-              <div className="text-xs font-medium text-slate-700 mb-2">
+            <div className="pt-3 border-t border-slate-800">
+              <div className="text-xs font-medium text-slate-300 mb-2">
                 Attribution explicite d’accès à cette mission (facultatif)
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto rounded-md border border-slate-200 p-2.5 bg-slate-50/50">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto rounded-md border border-slate-800 p-2.5 bg-[#090e18]">
                 {directoryUsers
                   .filter((u) => u.role !== 'admin')
                   .map((u) => {
                     const checked = assignedUserIds.includes(u.id);
                     return (
-                      <label key={u.id} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <label key={u.id} className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -463,7 +465,7 @@ export function MissionCreationView({
                           }}
                         />
                         <span className="truncate">
-                          {u.name} <span className="text-slate-400">({u.organization} · {u.role === 'consultant' ? 'Consultant' : 'Client'})</span>
+                          {u.name} <span className="text-slate-500">({u.organization} · {u.role === 'consultant' ? 'Consultant' : 'Client'})</span>
                         </span>
                       </label>
                     );
@@ -474,25 +476,25 @@ export function MissionCreationView({
         </div>
 
         {/* Section 3: Confirmation explicite ("CONFIRMER") */}
-        <div className="p-6 space-y-5 bg-slate-50">
+        <div className="p-6 space-y-5 bg-[#0b101b]">
           <div className="flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
+            <ShieldCheck className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-white">
                 Soumission pour examen manuel
               </h2>
-              <p className="text-xs text-slate-600 mt-1">
+              <p className="text-xs text-slate-400 mt-1">
                 Cette confirmation horodatée soumet la mission à un administrateur. La preuve devra être examinée manuellement avant toute reconnaissance, import de résultats, analyse IA ou export.
               </p>
             </div>
           </div>
 
-          <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
+          <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={attestedCompliance}
               onChange={(e) => setAttestedCompliance(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-blue-700"
+              className="mt-0.5 rounded border-slate-600"
             />
             <span>
               Je confirme disposer d’une autorisation explicite valide ({authorizationRef || 'référence non renseignée'}) couvrant exclusivement cette portée.
@@ -500,33 +502,33 @@ export function MissionCreationView({
           </label>
 
           <div>
-            <label htmlFor="confirmPhrase" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Tapez <span className="font-mono font-semibold">CONFIRMER</span> pour soumettre la demande :
+            <label htmlFor="confirmPhrase" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Tapez <span className="font-mono font-semibold text-amber-300">CONFIRMER</span> pour soumettre la demande :
             </label>
             <input
               id="confirmPhrase"
               value={confirmationText}
               onChange={(e) => setConfirmationText(e.target.value)}
               placeholder="CONFIRMER"
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
+              className={`${inputCls} font-mono`}
               disabled={submitting}
             />
           </div>
         </div>
 
         {/* Footer actions */}
-        <div className="px-6 py-4 bg-slate-50/70 flex items-center justify-end gap-3 rounded-b-lg">
+        <div className="px-6 py-4 bg-[#0b101b] flex items-center justify-end gap-3 rounded-b-lg">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
+            className="px-4 py-2 text-sm font-medium text-slate-300 bg-[#090e18] border border-slate-700/80 rounded-md hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
           >
             Annuler
           </button>
           <button
             type="submit"
             disabled={submitting}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
           >
             <ShieldCheck className="w-4 h-4" />
             <span>{submitting ? 'Vérification de portée en cours…' : 'Soumettre à l’examen manuel'}</span>

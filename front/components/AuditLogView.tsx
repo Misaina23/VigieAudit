@@ -64,10 +64,10 @@ export function AuditLogView({ token }: AuditLogViewProps) {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-white">
             Journal d’audit immuable
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-slate-400">
             Stockage append-only chaîné par empreintes SHA-256 : chaque action, autorisation, confirmation ou arrêt d’urgence est infalsifiable.
           </p>
         </div>
@@ -76,7 +76,7 @@ export function AuditLogView({ token }: AuditLogViewProps) {
           type="button"
           onClick={() => void loadLogs()}
           disabled={loading}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-200 bg-[#0e1420] border border-slate-700/80 rounded-lg hover:bg-slate-800 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>Vérifier l’intégrité SHA-256</span>
@@ -87,15 +87,15 @@ export function AuditLogView({ token }: AuditLogViewProps) {
         <div
           className={`p-4 border rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             verification.valid
-              ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-900'
+              ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+              : 'bg-red-950/40 border-red-500/40 text-red-200'
           }`}
         >
           <div className="flex items-start gap-3">
             {verification.valid ? (
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
             ) : (
-              <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <ShieldAlert className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
             )}
             <div>
               <div className="text-sm font-semibold">
@@ -108,30 +108,30 @@ export function AuditLogView({ token }: AuditLogViewProps) {
               </div>
             </div>
           </div>
-          <div className="text-xs font-mono tabular-nums opacity-75 whitespace-nowrap">
+          <div className="text-xs font-mono tabular-nums opacity-80 whitespace-nowrap">
             Vérifié : {formatTs(verification.verifiedAt)}
           </div>
         </div>
       )}
 
       {errorMsg && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
+        <div className="p-4 bg-red-950/50 border border-red-500/40 rounded-lg text-sm text-red-200">
           {errorMsg}
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="bg-[#0e1420] border border-slate-800 rounded-lg overflow-hidden">
         {loading ? (
           <div className="p-6 space-y-3 animate-pulse">
             {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-4 bg-slate-100 rounded w-full" />
+              <div key={i} className="h-4 bg-slate-800 rounded w-full" />
             ))}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                <tr className="border-b border-slate-800 bg-[#0b101b] text-xs font-medium text-slate-400">
                   <th className="py-3 px-4 whitespace-nowrap">#</th>
                   <th className="py-3 px-4 whitespace-nowrap">Horodatage</th>
                   <th className="py-3 px-4">Acteur & Rôle</th>
@@ -140,32 +140,32 @@ export function AuditLogView({ token }: AuditLogViewProps) {
                   <th className="py-3 px-4 whitespace-nowrap">Empreinte SHA-256</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-xs">
+              <tbody className="divide-y divide-slate-800/80 text-xs">
                 {paginatedLogs.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                  <tr key={entry.id} className="hover:bg-[#131c2e]/70">
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-400 whitespace-nowrap">
                       {String(entry.seq).padStart(4, '0')}
                     </td>
-                    <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                    <td className="py-3 px-4 font-mono tabular-nums text-slate-300 whitespace-nowrap">
                       {formatTs(entry.timestamp)}
                     </td>
                     <td className="py-3 px-4">
-                      <div className="font-medium text-slate-900">{entry.actorName}</div>
-                      <div className="text-slate-500">{entry.actorRole}</div>
+                      <div className="font-medium text-white">{entry.actorName}</div>
+                      <div className="text-slate-400">{entry.actorRole}</div>
                     </td>
-                    <td className="py-3 px-4 font-mono font-medium text-slate-800 whitespace-nowrap">
+                    <td className="py-3 px-4 font-mono font-medium text-blue-300 whitespace-nowrap">
                       {entry.action}
                     </td>
                     <td className="py-3 px-4 max-w-md">
-                      <div className="font-mono text-slate-800 truncate">{entry.target}</div>
-                      <div className="text-slate-600 mt-0.5">{entry.details}</div>
+                      <div className="font-mono text-slate-200 truncate">{entry.target}</div>
+                      <div className="text-slate-400 mt-0.5">{entry.details}</div>
                       {entry.authorizationRef && (
                         <div className="text-slate-500 mt-0.5 font-mono">
                           Réf. autorisation : {entry.authorizationRef}
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-500 tabular-nums whitespace-nowrap">
+                    <td className="py-3 px-4 font-mono text-slate-400 tabular-nums whitespace-nowrap">
                       {entry.hash.slice(0, 14)}…
                     </td>
                   </tr>
