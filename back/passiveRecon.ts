@@ -618,6 +618,7 @@ export function inspectHtmlResponse(html: string, pageUrl: URL): RawScanFinding[
   const findings: RawScanFinding[] = [];
   const forms = [...html.matchAll(/<form\b[^>]*>[\s\S]*?(?:<\/form\s*>|$)/gi)];
   let insecurePasswordForms = 0;
+  let passwordGetForms = 0;
   const insecurePasswordContext = new Set<string>();
   let externalFormDestinations: string[] = [];
 
@@ -629,6 +630,8 @@ export function inspectHtmlResponse(html: string, pageUrl: URL): RawScanFinding[
     const formTag = formHtml.match(/<form\b[^>]*>/i)?.[0] ?? '';
     const action = getHtmlAttribute(formTag, 'action');
     const actionUrl = resolveHttpUrl(action, pageUrl);
+    const method = getHtmlAttribute(formTag, 'method')?.trim().toLowerCase() || 'get';
+    if (method === 'get') passwordGetForms += 1;
     if (pageUrl.protocol === 'http:' || actionUrl?.protocol === 'http:') {
       insecurePasswordForms += 1;
       if (pageUrl.protocol === 'http:') insecurePasswordContext.add(`page servie en HTTP: ${pageUrl.href}`);
@@ -638,6 +641,20 @@ export function inspectHtmlResponse(html: string, pageUrl: URL): RawScanFinding[
     if (actionUrl && actionUrl.origin !== pageUrl.origin) {
       externalFormDestinations.push(actionUrl.origin);
     }
+  }
+
+  if (passwordGetForms > 0) {
+    findings.push({
+      id: 'PASSIVE-HTML-PASSWORD-GET',
+      sourceTool: 'passive_recon',
+      title: 'Formulaire de mot de passe configuré avec la méthode GET',
+      category: 'Configuration de formulaire',
+      rawSeverity: 'Medium',
+      portOrPath: pageUrl.pathname || '/',
+      evidence: `${passwordGetForms} formulaire(s) contenant un champ de mot de passe utilisent GET ou omettent l’attribut method (GET par défaut). Le navigateur peut alors placer les champs dans l’URL. Aucun formulaire n’a été soumis et aucune valeur n’a été lue.`,
+      cveOrCwe: 'CWE-598',
+      remediationAdvice: 'Définir explicitement method="post" pour les formulaires de connexion et ne jamais transmettre de secrets dans l’URL.',
+    });
   }
 
   if (insecurePasswordForms > 0) {

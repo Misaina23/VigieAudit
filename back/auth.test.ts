@@ -19,6 +19,7 @@ before(async () => {
 });
 
 after(() => {
+  storeMod?.closeStore();
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 

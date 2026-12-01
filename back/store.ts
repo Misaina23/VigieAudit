@@ -182,6 +182,14 @@ function migrateLegacyStoreIfEmpty(db: DatabaseSync): void {
 
 const db = initDatabase();
 
+export function closeStore(): void {
+  try {
+    db.close();
+  } catch {
+    // ignore double-close errors during test teardown
+  }
+}
+
 function rowToUser(row: Record<string, unknown>): StoredUserRecord {
   return {
     id: String(row.id),

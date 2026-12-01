@@ -304,6 +304,42 @@ export function MissionWorkspace({
     }
   };
 
+  const runAgent = async () => {
+    setBusyAction('agent');
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await apiFetch(`/api/missions/${mission.id}/agent-run`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json()) as {
+        mission?: AuditMission;
+        run?: { status: string; pendingApproval?: boolean };
+        error?: string;
+      };
+      if (!res.ok || !data.mission) {
+        if (data.mission) onMissionUpdated(data.mission);
+        setErrorMsg(data.error || 'Échec de l’exécution de l’agent.');
+      } else {
+        onMissionUpdated(data.mission);
+        setSuccessMsg(
+          data.run?.pendingApproval
+            ? 'Agent : plan proposé, en attente d’approbation humaine.'
+            : 'Agent d’audit terminé et journalisé.',
+        );
+      }
+    } catch {
+      setErrorMsg('Erreur réseau pendant l’exécution de l’agent.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const startConfirmedScan = async () => {
     setBusyAction('scan_start');
     setErrorMsg(null);
@@ -1454,28 +1490,96 @@ export function MissionWorkspace({
               </p>
             </div>
             {!isReadOnly && (
-              <button
-                type="button"
-                disabled={isBlocked || !isAuthorizationApproved || busyAction === 'passive'}
-                onClick={() => void runPassive()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Globe className="w-4 h-4" />
-                <span>
-                  {busyAction === 'passive'
-                    ? 'Collecte en cours…'
-                    : mission.passiveRecon
-                      ? 'Relancer les vérifications sûres'
-                      : 'Lancer les vérifications sûres'}
-                </span>
-              </button>
+              <div className="flex flex-wrap gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isBlocked || busyAction === 'agent'}
+                  onClick={() => void runAgent()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-purple-600 rounded-lg hover:bg-purple-500 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{busyAction === 'agent' ? 'Agent en cours…' : 'Lancer l’agent IA'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBlocked || !isAuthorizationApproved || busyAction === 'passive'}
+                  onClick={() => void runPassive()}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Globe className="w-4 h-4" />
+                  <span>
+                    {busyAction === 'passive'
+                      ? 'Audit en cours…'
+                      : mission.passiveRecon
+                        ? 'Relancer l’audit sûr'
+                        : 'Lancer l’audit sûr'}
+                  </span>
+                </button>
+              </div>
             )}
           </div>
 
-          {!isAuthorizationApproved && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 p-3 text-xs text-amber-200">
-              Reconnaissance désactivée jusqu’à l’examen manuel de la preuve par un administrateur.
-            </div>
+          {mission.agentRuns && mission.agentRuns.length > 0 && (
+            <section className="rounded-lg border border-purple-500/30 bg-purple-950/20 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-purple-300" />
+                  Dernière exécution de l’agent IA
+                </h3>
+                <span className="text-xs font-mono text-purple-200/80">
+                  {mission.agentRuns[mission.agentRuns.length - 1]!.status}
+                  {mission.agentRuns[mission.agentRuns.length - 1]!.pendingApproval ? ' · approbation requise' : ''}
+                </span>
+              </div>
+              {(() => {
+                const run = mission.agentRuns[mission.agentRuns.length - 1]!;
+                return (
+                  <div className="mt-3 space-y-3 text-xs">
+                    <p className="text-slate-300">
+                      <span className="font-semibold text-white">Synthèse : </span>
+                      {run.summary}
+                    </p>
+                    {run.plan.length > 0 && (
+                      <div>
+                        <div className="font-semibold text-purple-200">Plan proposé</div>
+                        <ol className="mt-1 list-decimal list-inside text-slate-300 space-y-0.5">
+                          {run.plan.map((step, i) => (
+                            <li key={i}>{step}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
+                    {run.steps.length > 0 && (
+                      <div>
+                        <div className="font-semibold text-purple-200">Étapes exécutées</div>
+                        <div className="mt-1 divide-y divide-purple-500/10">
+                          {run.steps.map((step) => (
+                            <div key={step.id} className="py-1.5 flex items-start gap-2">
+                              <span
+                                className={
+                                  step.status === 'completed'
+                                    ? 'text-emerald-400'
+                                    : step.status === 'blocked'
+                                      ? 'text-amber-400'
+                                      : 'text-red-400'
+                                }
+                              >
+                                ●
+                              </span>
+                              <div>
+                                <span className="font-mono text-slate-200">{step.name}</span>
+                                <span className="text-slate-400"> — {step.resultSummary}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-500 font-mono">Modèle : {run.modelUsed}</p>
+                  </div>
+                );
+              })()}
+            </section>
           )}
 
           <div className="rounded-lg border border-blue-500/30 bg-blue-950/25 p-4 text-sm text-blue-100">

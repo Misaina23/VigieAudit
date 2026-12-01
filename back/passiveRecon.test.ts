@@ -131,6 +131,21 @@ test('HTML inspection identifies insecure password forms without submitting them
   assert.match(externalFormFinding.evidence, /login\.example\.test/);
 });
 
+test('HTML inspection flags password forms using GET or the default method but not POST', () => {
+  const findings = inspectHtmlResponse(
+    '<form action="/login"><input type="password" name="password"></form><form method="GET" action="/sign-in"><input type="password" name="pass"></form><form method="post" action="/session"><input type="password" name="secret"></form>',
+    new URL('https://app.example.test/login'),
+  );
+
+  const finding = findings.find((item) => item.id === 'PASSIVE-HTML-PASSWORD-GET');
+  assert.ok(finding);
+  assert.equal(finding.rawSeverity, 'Medium');
+  assert.match(finding.evidence, /2 formulaire/);
+  assert.match(finding.evidence, /Aucun formulaire n’a été soumis/);
+  assert.match(finding.remediationAdvice ?? '', /method="post"/);
+  assert.equal(findings.filter((item) => item.id === 'PASSIVE-HTML-PASSWORD-GET').length, 1);
+});
+
 test('HTML inspection identifies mixed content, external scripts and source map references', () => {
   const findings = inspectHtmlResponse(
     '<html><head><script src="https://cdn.example.test/app.js"></script><script src="https://cdn.example.test/vendor.js" integrity="sha384-test"></script></head><body><img src="http://assets.example.test/logo.png"><script>//# sourceMappingURL=app.js.map</script></body></html>',
@@ -146,7 +161,7 @@ test('HTML inspection identifies mixed content, external scripts and source map 
 
 test('HTML inspection avoids reporting safe forms or ordinary external redirects', () => {
   const findings = inspectHtmlResponse(
-    '<form action="/session"><input type="password" name="password"></form><img src="https://assets.example.test/logo.png">',
+    '<form method="post" action="/session"><input type="password" name="password"></form><img src="https://assets.example.test/logo.png">',
     new URL('https://app.example.test/login'),
   );
 

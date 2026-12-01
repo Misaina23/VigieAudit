@@ -66,6 +66,7 @@ import {
   buildInterpretationSnapshot,
   interpretAuditFindingsWithAi,
 } from './aiInterpreter.ts';
+import { runAuditAgent } from './auditAgent.ts';
 import {
   appendAuditLog,
   createMissionRecord,
@@ -2061,6 +2062,83 @@ async function startServer() {
       } catch (err) {
         res.status(500).json({
           error: err instanceof Error ? err.message : 'Erreur lors de la réponse de l’assistant défensif.',
+        });
+      }
+    },
+  );
+
+  // 9b. Autonomous audit agent (plan + execute non-intrusive, propose active steps for approval)
+  app.post(
+    '/api/missions/:id/agent-run',
+    requireAuth,
+    requireRole(['admin', 'consultant']),
+    async (req: AuthenticatedRequest, res) => {
+      const actor = req.user!;
+      const mission = getMissionById(String(req.params.id));
+      if (!mission) {
+        res.status(404).json({ error: 'Mission introuvable.' });
+        return;
+      }
+      if (!mission.scopeValidation.valid || mission.status === 'bloquee') {
+        res.status(403).json({ error: 'Corrigez la portée de la mission avant de lancer l’agent.' });
+        return;
+      }
+
+      const body = req.body as { objective?: unknown };
+      const objective = typeof body.objective === 'string' ? body.objective.trim().slice(0, 500) : '';
+
+      appendAuditLog({
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'AGENT_RUN_STARTED',
+        missionId: mission.id,
+        target: mission.targetUrl,
+        authorizationRef: mission.authorizationRef,
+        details: objective
+          ? `Agent d’audit lancé. Objectif additionnel : ${objective}`
+          : 'Agent d’audit lancé pour orchestrer la mission.',
+      });
+
+      try {
+        const run = await runAuditAgent({
+          mission,
+          actor,
+          objective,
+          persist: (updated) => {
+            updated.updatedAt = new Date().toISOString();
+            updateMissionRecord(updated);
+          },
+          log: (action, details) => {
+            appendAuditLog({
+              actorName: actor.name,
+              actorRole: actor.role,
+              action,
+              missionId: mission.id,
+              target: mission.targetUrl,
+              authorizationRef: mission.authorizationRef,
+              details,
+            });
+          },
+        });
+
+        mission.agentRuns = [...(mission.agentRuns ?? []).slice(-19), run];
+        mission.updatedAt = new Date().toISOString();
+        updateMissionRecord(mission);
+
+        appendAuditLog({
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'AGENT_RUN_COMPLETED',
+          missionId: mission.id,
+          target: mission.targetUrl,
+          authorizationRef: mission.authorizationRef,
+          details: `Agent terminé (statut ${run.status}, ${run.steps.length} étape(s), modèle ${run.modelUsed}).`,
+        });
+
+        res.json({ mission, run });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Erreur lors de l’exécution de l’agent d’audit.',
         });
       }
     },

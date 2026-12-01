@@ -330,6 +330,30 @@ export interface MissionSecurityPosture {
   severityCounts: Record<AuditFindingSeverity, number>;
 }
 
+export type AgentStepStatus = 'completed' | 'blocked' | 'error';
+
+export interface AgentToolStep {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+  status: AgentStepStatus;
+  resultSummary: string;
+  executedAt: string;
+}
+
+export interface AgentRun {
+  id: string;
+  startedAt: string;
+  finishedAt: string;
+  status: 'completed' | 'blocked' | 'error';
+  modelUsed: string;
+  objective: string;
+  plan: string[];
+  steps: AgentToolStep[];
+  summary: string;
+  pendingApproval: boolean;
+}
+
 export interface AuditMission {
   id: string;
   refMission: string;
@@ -368,6 +392,7 @@ export interface AuditMission {
   aiInterpretation?: AiInterpretation;
   aiInterpretationHistory?: AiInterpretationSnapshot[];
   aiChatHistory?: AiChatMessage[];
+  agentRuns?: AgentRun[];
 }
 
 export interface AuditLogEntry {

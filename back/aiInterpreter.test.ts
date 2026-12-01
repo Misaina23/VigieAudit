@@ -4,6 +4,7 @@ import {
   buildComplianceNote,
   buildInterpretationSnapshot,
   computeDeltaComparison,
+  isModelOverloaded,
 } from './aiInterpreter.ts';
 import { SAFETY_BOUNDARIES } from '@shared/safetyPolicy';
 import type { AiInterpretation, RawScanFinding } from '@shared/types/audit';
@@ -22,6 +23,15 @@ test('final compliance note adds the scope and omitted-findings context', () => 
   assert.ok(note.includes('Analyse limitée au périmètre autorisé (example.org).'));
   assert.ok(note.includes(SAFETY_BOUNDARIES));
   assert.ok(note.includes('3 constat(s) supplémentaire(s) n’ont pas été inclus'));
+});
+
+test('Gemini overload errors are distinguished from invalid key and quota errors', () => {
+  assert.equal(isModelOverloaded({ status: 503, message: 'UNAVAILABLE' }), true);
+  assert.equal(isModelOverloaded({ message: 'This model is currently experiencing high demand.' }), true);
+  assert.equal(isModelOverloaded({ message: '{"status":"UNAVAILABLE"}' }), true);
+  assert.equal(isModelOverloaded({ status: 400, message: 'API_KEY_INVALID' }), false);
+  assert.equal(isModelOverloaded({ status: 429, message: 'RESOURCE_EXHAUSTED' }), false);
+  assert.equal(isModelOverloaded(null), false);
 });
 
 test('computeDeltaComparison identifies resolved, new, and persistent findings', () => {
@@ -111,4 +121,3 @@ test('computeDeltaComparison identifies resolved, new, and persistent findings',
   assert.match(delta.newFindings[0]!, /Verbose Server Header/);
   assert.equal(delta.persistentFindings.length, 1);
 });
-
