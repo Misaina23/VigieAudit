@@ -7,12 +7,12 @@
     "back"
   ],
   "scripts": {
-    "dev": "concurrently \"npm run dev --workspace=front\" \"npm run dev --workspace=back\"",
-    "dev:front": "npm run dev --workspace=front",
-    "dev:back": "npm run dev --workspace=back",
-    "build": "npm run build --workspace=front",
-    "start": "npm run start --workspace=back",
-    "test": "npm run test --workspace=back",
+    "dev": "npm run build --workspace=vigieaudit-front && npm run start --workspace=vigieaudit-back",
+    "dev:front": "npm run dev --workspace=vigieaudit-front",
+    "dev:back": "npm run dev --workspace=vigieaudit-back",
+    "build": "npm run build --workspace=vigieaudit-front",
+    "start": "npm run start --workspace=vigieaudit-back",
+    "test": "npm run test --workspace=vigieaudit-back",
     "lint": "npm run lint --workspaces",
     "clean": "npm run clean --workspaces",
     "install:all": "npm install"

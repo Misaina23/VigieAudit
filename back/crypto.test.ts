@@ -3,11 +3,14 @@ import test from 'node:test';
 import type { AuditLogEntry, UserProfile } from '@shared/types/audit';
 import {
   computeAuditHash,
+  decryptBinaryProof,
   decryptProof,
+  encryptBinaryProof,
   encryptProof,
   signSessionToken,
   verifyAuditChain,
   verifySessionToken,
+  verifySessionTokenWithMeta,
 } from './crypto.ts';
 
 process.env.AUDIT_ENCRYPTION_KEY = 'test-only-encryption-key-with-32-chars';
@@ -21,6 +24,14 @@ test('encryptProof does not expose plaintext and produces stable length metadata
   assert.equal(encrypted.fingerprint.startsWith('SHA256:'), true);
   assert.equal(encrypted.maskedPreview.includes(plaintext), false);
   assert.equal(decryptProof(encrypted.encryptedBlob), plaintext);
+});
+
+test('encryptBinaryProof round-trips PDF binary payloads via AES-256-GCM', () => {
+  const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF', 'utf8');
+  const encrypted = encryptBinaryProof(pdfBytes);
+
+  assert.equal(encrypted.fingerprint.startsWith('SHA256:'), true);
+  assert.deepEqual(decryptBinaryProof(encrypted.encryptedBlob), pdfBytes);
 });
 
 test('decryptProof rejects a modified authorization proof', () => {
@@ -54,7 +65,7 @@ test('proof encryption fails closed without a persistent encryption key', () => 
   if (configuredKey) process.env.AUDIT_ENCRYPTION_KEY = configuredKey;
 });
 
-test('session tokens round-trip through HMAC verification', () => {
+test('session tokens round-trip through HMAC verification with unique jti', () => {
   const user: UserProfile = {
     id: 'usr-real-test',
     name: 'Utilisateur réel',
@@ -64,8 +75,10 @@ test('session tokens round-trip through HMAC verification', () => {
   };
   const token = signSessionToken(user);
   const verified = verifySessionToken(token);
+  const meta = verifySessionTokenWithMeta(token);
 
   assert.deepEqual(verified, user);
+  assert.ok(meta?.jti && meta.jti.length > 10);
   assert.equal(verifySessionToken(`${token}-tampered`), null);
 });
 

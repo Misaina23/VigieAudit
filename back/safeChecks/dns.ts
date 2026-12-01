@@ -114,8 +114,8 @@ export async function dnsCheck(ctx: SafeCheckContext): Promise<RawScanFinding[]>
 
     // DMARC check
     const dmarcTxt = await resolveTxtStrings(`_dmarc.${ctx.hostname}`);
-    const hasDmarc = dmarcTxt.some((t) => t.toLowerCase().includes('v=dmarc1'));
-    if (!hasDmarc) {
+    const dmarcRecord = dmarcTxt.find((t) => t.toLowerCase().includes('v=dmarc1'));
+    if (!dmarcRecord) {
       findings.push(buildFinding({
         sourceTool: 'safe_checks',
         index: index++,
@@ -125,9 +125,48 @@ export async function dnsCheck(ctx: SafeCheckContext): Promise<RawScanFinding[]>
         portOrPath: 'DNS/TXT',
         evidence: `Aucune politique v=dmarc1 détectée sur _dmarc.${ctx.hostname}.`,
       }));
+    } else if (/p\s*=\s*none\b/i.test(dmarcRecord)) {
+      findings.push(buildFinding({
+        sourceTool: 'safe_checks',
+        index: index++,
+        title: 'Politique DMARC en mode observation uniquement (p=none)',
+        category: 'Hygiène DNS',
+        rawSeverity: 'Informatif',
+        portOrPath: 'DNS/TXT',
+        evidence: `Enregistrement _dmarc.${ctx.hostname} détecté avec p=none : la politique n’applique ni quarantaine ni rejet.`,
+      }));
+    }
+
+    // CAA record check (certificate authority authorization)
+    if (!net.isIP(ctx.hostname)) {
+      try {
+        const caaRecords = await dns.resolveCaa(ctx.hostname);
+        if (!caaRecords || caaRecords.length === 0) {
+          findings.push(buildFinding({
+            sourceTool: 'safe_checks',
+            index: index++,
+            title: 'Aucun enregistrement DNS CAA configuré',
+            category: 'Hygiène DNS',
+            rawSeverity: 'Informatif',
+            portOrPath: 'DNS/CAA',
+            evidence: `Aucun enregistrement CAA n’encadre les autorités de certification autorisées pour ${ctx.hostname}.`,
+          }));
+        }
+      } catch {
+        findings.push(buildFinding({
+          sourceTool: 'safe_checks',
+          index: index++,
+          title: 'Aucun enregistrement DNS CAA configuré',
+          category: 'Hygiène DNS',
+          rawSeverity: 'Informatif',
+          portOrPath: 'DNS/CAA',
+          evidence: `Aucune contrainte CAA détectée pour ${ctx.hostname}.`,
+        }));
+      }
     }
 
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
     findings.push(buildFinding({
       sourceTool: 'safe_checks',
       index: index++,

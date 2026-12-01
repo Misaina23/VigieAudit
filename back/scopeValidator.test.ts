@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateTargetScope } from './scopeValidator.ts';
+import { validateFindingsAgainstScope, validateTargetScope } from './scopeValidator.ts';
 
 test('rejects malformed target URLs', async () => {
   const result = await validateTargetScope('not-a-url', ['example.org'], []);
@@ -64,3 +64,28 @@ test('fails closed when the authorized hostname does not resolve', async () => {
   assert.equal(result.valid, false);
   assert.match(result.reason, /aucune adresse DNS publique vérifiable/);
 });
+
+test('validateFindingsAgainstScope allows in-scope findings and blocks external or excluded targets', () => {
+  const allowed = validateFindingsAgainstScope(
+    [{ portOrPath: 'https://app.example.org/api/v1' }],
+    ['*.example.org'],
+    ['/admin'],
+  );
+  assert.equal(allowed.valid, true);
+
+  const outsideHost = validateFindingsAgainstScope(
+    [{ portOrPath: 'https://evil.other.com/login' }],
+    ['*.example.org'],
+    [],
+  );
+  assert.equal(outsideHost.valid, false);
+  assert.deepEqual(outsideHost.blockedTargets, ['https://evil.other.com/login']);
+
+  const excludedLoc = validateFindingsAgainstScope(
+    [{ portOrPath: '/ok', affectedLocations: ['https://app.example.org/admin/panel'] }],
+    ['*.example.org'],
+    ['/admin'],
+  );
+  assert.equal(excludedLoc.valid, false);
+});
+

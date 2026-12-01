@@ -44,5 +44,10 @@ test('mission access requires an administrator, assigned consultant, or matching
     canAccessMission(mission, { ...client, organization: 'Other Client' }),
     false,
   );
+  assert.equal(
+    canAccessMission({ ...mission, assignedUserIds: ['other-consultant'] }, { ...consultant, id: 'other-consultant' }),
+    true,
+  );
   assert.equal(canAccessMission({}, client), false);
 });
+

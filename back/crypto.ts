@@ -88,8 +88,66 @@ export function decryptProof(encryptedBlob: string): string {
   }
 }
 
+export function encryptBinaryProof(buffer: Buffer): { encryptedBlob: string; fingerprint: string } {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(buffer), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  const encryptedBlob = [
+    iv.toString('hex'),
+    authTag.toString('hex'),
+    encrypted.toString('hex'),
+  ].join(':');
+
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(buffer)
+    .digest('hex')
+    .slice(0, 16)
+    .toUpperCase();
+
+  return {
+    encryptedBlob,
+    fingerprint: `SHA256:${fingerprint}`,
+  };
+}
+
+export function decryptBinaryProof(encryptedBlob: string): Buffer {
+  const [ivHex, authTagHex, encryptedHex] = encryptedBlob.split(':');
+  if (!ivHex || !authTagHex || !encryptedHex) {
+    throw new Error('Pièce jointe chiffrée invalide.');
+  }
+  try {
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getEncryptionKey(),
+      Buffer.from(ivHex, 'hex'),
+    );
+    decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
+    return Buffer.concat([
+      decipher.update(Buffer.from(encryptedHex, 'hex')),
+      decipher.final(),
+    ]);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Unsupported state or unable to authenticate data') {
+      throw new Error(
+        'La pièce jointe ne peut pas être authentifiée. La clé AUDIT_ENCRYPTION_KEY ne correspond pas ou le fichier a été altéré.',
+      );
+    }
+    throw error;
+  }
+}
+
+export interface VerifiedTokenResult {
+  user: UserProfile;
+  jti: string;
+  exp: number;
+}
+
 export function signSessionToken(user: UserProfile): string {
   const payload = {
+    jti: crypto.randomUUID(),
     sub: user.id,
     name: user.name,
     email: user.email,
@@ -106,7 +164,7 @@ export function signSessionToken(user: UserProfile): string {
   return `${encoded}.${sig}`;
 }
 
-export function verifySessionToken(token: string): UserProfile | null {
+export function verifySessionTokenWithMeta(token: string): VerifiedTokenResult | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
@@ -124,6 +182,7 @@ export function verifySessionToken(token: string): UserProfile | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      jti?: string;
       sub: string;
       name: string;
       email: string;
@@ -133,15 +192,23 @@ export function verifySessionToken(token: string): UserProfile | null {
     };
     if (!parsed.exp || Date.now() > parsed.exp) return null;
     return {
-      id: parsed.sub,
-      name: parsed.name,
-      email: parsed.email,
-      role: parsed.role,
-      organization: parsed.organization,
+      jti: parsed.jti || '',
+      exp: parsed.exp,
+      user: {
+        id: parsed.sub,
+        name: parsed.name,
+        email: parsed.email,
+        role: parsed.role,
+        organization: parsed.organization,
+      },
     };
   } catch {
     return null;
   }
+}
+
+export function verifySessionToken(token: string): UserProfile | null {
+  return verifySessionTokenWithMeta(token)?.user ?? null;
 }
 
 export function computeAuditHash(

@@ -13,9 +13,9 @@ export function ComplianceDocsView() {
       </div>
 
       {/* Architectural Guarantees */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+      <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
         <div className="flex items-center gap-2.5">
-          <ShieldCheck className="w-5 h-5 text-sky-700" />
+          <ShieldCheck className="w-5 h-5 text-blue-700" />
           <h2 className="text-base font-semibold text-slate-900">
             Garanties techniques d’architecture
           </h2>
@@ -50,7 +50,7 @@ export function ComplianceDocsView() {
       </div>
 
       {/* Prohibitions (Section 6) */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
         <div className="flex items-center gap-2.5">
           <Ban className="w-5 h-5 text-red-700" />
           <h2 className="text-base font-semibold text-slate-900">
@@ -91,7 +91,7 @@ export function ComplianceDocsView() {
       </div>
 
       {/* Legal Notice (Section 8) */}
-      <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-6 space-y-3">
+      <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-6 space-y-3">
         <div className="flex items-center gap-2.5">
           <Scale className="w-5 h-5 text-amber-700" />
           <h2 className="text-base font-semibold text-amber-950">

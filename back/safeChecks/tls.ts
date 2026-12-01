@@ -23,15 +23,24 @@ interface TlsProbeResult {
 
 function tlsConnect(
   hostname: string,
+  resolvedIp: string,
   port: number,
   timeoutMs = 8000,
+  signal?: AbortSignal,
 ): Promise<TlsProbeResult> {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ error: 'Exécution interrompue par arrêt d’urgence.' });
+      return;
+    }
+    const isIpTarget = /^[0-9.]+$/.test(hostname) || hostname.includes(':');
     const socket = tls.connect(
       {
-        host: hostname,
+        host: resolvedIp,
         port,
-        servername: hostname,
+        servername: isIpTarget ? undefined : hostname,
+        checkServerIdentity: (_host, certificate) =>
+          tls.checkServerIdentity(hostname, certificate),
         rejectUnauthorized: false,
         timeout: timeoutMs,
       },
@@ -71,12 +80,20 @@ function tlsConnect(
       },
     );
 
+    const onAbort = () => {
+      socket.destroy();
+      resolve({ error: 'Exécution interrompue par arrêt d’urgence.' });
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     socket.on('timeout', () => {
+      signal?.removeEventListener('abort', onAbort);
       socket.destroy();
       resolve({ error: 'Délai dépassé lors de la négociation TLS.' });
     });
 
     socket.on('error', (err) => {
+      signal?.removeEventListener('abort', onAbort);
       resolve({ error: err.message });
     });
   });
@@ -106,7 +123,7 @@ export async function tlsCheck(ctx: SafeCheckContext): Promise<RawScanFinding[]>
   }
 
   try {
-    const result = await tlsConnect(ctx.hostname, ctx.port);
+    const result = await tlsConnect(ctx.hostname, ctx.resolvedIp, ctx.port, 8000, ctx.signal);
 
     if (result.error) {
       findings.push(buildFinding({

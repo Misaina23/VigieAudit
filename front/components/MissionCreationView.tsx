@@ -1,6 +1,6 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { ArrowLeft, FileText, Lock, ShieldCheck, Upload } from 'lucide-react';
-import type { AuditMission, AuthorizationRigor } from '@shared/types/audit';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { ArrowLeft, FileText, Lock, ShieldCheck, Upload, X } from 'lucide-react';
+import type { AuditMission, AuthorizationRigor, DirectoryUserSummary } from '@shared/types/audit';
 import { apiFetch } from '../lib/api';
 
 interface MissionCreationViewProps {
@@ -28,10 +28,36 @@ export function MissionCreationView({
   const [authorizationEndDate, setAuthorizationEndDate] = useState('');
   const [proofText, setProofText] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [pdfAttachment, setPdfAttachment] = useState<{
+    fileName: string;
+    mimeType: string;
+    base64Data: string;
+  } | null>(null);
+  const [directoryUsers, setDirectoryUsers] = useState<DirectoryUserSummary[]>([]);
+  const [assignedUserIds, setAssignedUserIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [attestedCompliance, setAttestedCompliance] = useState(false);
   const [confirmationText, setConfirmationText] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/users/directory', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => res.json())
+      .then((data: { users?: DirectoryUserSummary[] }) => {
+        if (active && Array.isArray(data.users)) {
+          setDirectoryUsers(data.users);
+        }
+      })
+      .catch(() => {
+        // Non-blocking
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -42,7 +68,7 @@ export function MissionCreationView({
       return;
     }
     if (!(file.type.startsWith('text/') || /\.(txt|md|eml)$/i.test(file.name))) {
-      setErrorMsg('Seuls les fichiers texte .txt, .md ou .eml sont lus. Pour un PDF, collez manuellement le passage pertinent.');
+      setErrorMsg('Seuls les fichiers texte .txt, .md ou .eml sont lus ici. Pour joindre un PDF, utilisez le bouton « Joindre PDF signé ».');
       e.target.value = '';
       return;
     }
@@ -57,6 +83,37 @@ export function MissionCreationView({
       setErrorMsg(null);
     } catch {
       setErrorMsg('Impossible de lire ce fichier texte.');
+    }
+  };
+
+  const handlePdfUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1_500_000) {
+      setErrorMsg('La pièce jointe PDF dépasse la limite de 1,5 Mio.');
+      e.target.value = '';
+      return;
+    }
+    if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
+      setErrorMsg('Seuls les documents PDF (.pdf) sont acceptés en pièce jointe.');
+      e.target.value = '';
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = '';
+      for (let i = 0; i < bytes.byteLength; i++) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      setPdfAttachment({
+        fileName: file.name,
+        mimeType: 'application/pdf',
+        base64Data: btoa(binary),
+      });
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg('Impossible de charger le document PDF.');
     }
   };
 
@@ -103,6 +160,8 @@ export function MissionCreationView({
           authorizationStartDate,
           authorizationEndDate,
           proofText,
+          ...(pdfAttachment ? { proofAttachment: pdfAttachment } : {}),
+          ...(assignedUserIds.length > 0 ? { assignedUserIds } : {}),
         }),
       });
       const data = (await res.json()) as { mission?: AuditMission; error?: string };
@@ -143,7 +202,7 @@ export function MissionCreationView({
       {errorMsg && (
         <div
           role="alert"
-          className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800"
+          className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800"
         >
           {errorMsg}
         </div>
@@ -151,7 +210,7 @@ export function MissionCreationView({
 
       <form
         onSubmit={handleSubmit}
-        className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200"
+        className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200"
       >
         {/* Section 1: Cible & Portée */}
         <div className="p-6 space-y-5">
@@ -175,7 +234,7 @@ export function MissionCreationView({
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="Ex. Banque Centrale / Société X"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               />
             </div>
 
@@ -188,7 +247,7 @@ export function MissionCreationView({
                 required
                 value={consultantName}
                 onChange={(e) => setConsultantName(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               />
             </div>
           </div>
@@ -204,7 +263,7 @@ export function MissionCreationView({
               value={targetUrl}
               onChange={(e) => setTargetUrl(e.target.value)}
               placeholder="https://portail.client.mg"
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
             />
           </div>
 
@@ -220,7 +279,7 @@ export function MissionCreationView({
                 value={authorizedDomainsText}
                 onChange={(e) => setAuthorizedDomainsText(e.target.value)}
                 placeholder="client.mg, *.client.mg"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               />
               <p className="mt-1 text-xs text-slate-500">Séparés par des virgules ou retours à la ligne.</p>
             </div>
@@ -235,7 +294,7 @@ export function MissionCreationView({
                 value={exclusionsText}
                 onChange={(e) => setExclusionsText(e.target.value)}
                 placeholder="/paiement, admin.client.mg"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               />
               <p className="mt-1 text-xs text-slate-500">Chemins ou sous-domaines exclus de l’audit.</p>
             </div>
@@ -268,7 +327,7 @@ export function MissionCreationView({
                 id="rigor"
                 value={authorizationRigor}
                 onChange={(e) => setAuthorizationRigor(e.target.value as AuthorizationRigor)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               >
                 <option value="signed_document">Lettre de mission / Contrat signé</option>
                 <option value="owner_email">Email formel du propriétaire du domaine</option>
@@ -286,7 +345,7 @@ export function MissionCreationView({
                 value={authorizationRef}
                 onChange={(e) => setAuthorizationRef(e.target.value)}
                 placeholder="Ex. LETTRE-MISSION-2026-014"
-                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               />
             </div>
           </div>
@@ -299,7 +358,7 @@ export function MissionCreationView({
                 type="date"
                 value={authorizationStartDate}
                 onChange={(event) => setAuthorizationStartDate(event.target.value)}
-                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               />
             </label>
             <label className="block text-xs font-medium text-slate-700">
@@ -310,7 +369,7 @@ export function MissionCreationView({
                 min={authorizationStartDate || undefined}
                 value={authorizationEndDate}
                 onChange={(event) => setAuthorizationEndDate(event.target.value)}
-                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+                className="mt-1 w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               />
             </label>
             <p className="md:col-span-2 text-xs text-slate-500">
@@ -319,26 +378,53 @@ export function MissionCreationView({
           </div>
 
           <div>
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
               <label htmlFor="proofText" className="block text-xs font-medium text-slate-700">
-                Texte réel de l’autorisation ou extrait à examiner *
+                Texte réel de l’autorisation ou résumé du mandat *
               </label>
-              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:text-sky-900 cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Lire un fichier texte (TXT, MD, EML)</span>
-                <input
-                  type="file"
-                  accept=".txt,.md,.eml,text/*"
-                  onChange={handleFileUpload}
-                  className="sr-only"
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-900 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Lire TXT / MD / EML</span>
+                  <input
+                    type="file"
+                    accept=".txt,.md,.eml,text/*"
+                    onChange={handleFileUpload}
+                    className="sr-only"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer">
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Joindre PDF signé (≤ 1,5 Mio)</span>
+                  <input
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    onChange={handlePdfUpload}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
             </div>
 
             {uploadedFileName && (
-              <div className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <div className="mb-2 inline-flex items-center gap-1.5 text-xs text-slate-600 mr-3">
                 <FileText className="w-3.5 h-3.5 text-sky-600" />
-                <span>Fichier sélectionné : {uploadedFileName}</span>
+                <span>Texte importé : {uploadedFileName}</span>
+              </div>
+            )}
+
+            {pdfAttachment && (
+              <div className="mb-2 inline-flex items-center gap-2 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs text-emerald-800">
+                <Lock className="w-3.5 h-3.5" />
+                <span>PDF chiffré au dépôt : {pdfAttachment.fileName}</span>
+                <button
+                  type="button"
+                  aria-label="Retirer le PDF"
+                  onClick={() => setPdfAttachment(null)}
+                  className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 
@@ -349,15 +435,48 @@ export function MissionCreationView({
               value={proofText}
               onChange={(e) => setProofText(e.target.value)}
               placeholder="Collez le texte réel de l’email, du mandat signé ou de l’attestation. Le vérificateur doit comparer ce contenu à la portée déclarée…"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600 focus:ring-1 focus:ring-sky-600"
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
             />
           </div>
+
+          {directoryUsers.length > 0 && (
+            <div className="pt-2 border-t border-slate-100">
+              <div className="text-xs font-medium text-slate-700 mb-2">
+                Attribution explicite d’accès à cette mission (facultatif)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto rounded-md border border-slate-200 p-2.5 bg-slate-50/50">
+                {directoryUsers
+                  .filter((u) => u.role !== 'admin')
+                  .map((u) => {
+                    const checked = assignedUserIds.includes(u.id);
+                    return (
+                      <label key={u.id} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setAssignedUserIds((prev) =>
+                              e.target.checked
+                                ? [...prev, u.id]
+                                : prev.filter((id) => id !== u.id),
+                            );
+                          }}
+                        />
+                        <span className="truncate">
+                          {u.name} <span className="text-slate-400">({u.organization} · {u.role === 'consultant' ? 'Consultant' : 'Client'})</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Section 3: Confirmation explicite ("CONFIRMER") */}
-        <div className="p-6 space-y-5 bg-slate-50/40 rounded-xl border border-slate-200">
+        <div className="p-6 space-y-5 bg-slate-50">
           <div className="flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-sky-700 shrink-0 mt-0.5" />
+            <ShieldCheck className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 Soumission pour examen manuel
@@ -373,7 +492,7 @@ export function MissionCreationView({
               type="checkbox"
               checked={attestedCompliance}
               onChange={(e) => setAttestedCompliance(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-sky-600"
+              className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-blue-700"
             />
             <span>
               Je confirme disposer d’une autorisation explicite valide ({authorizationRef || 'référence non renseignée'}) couvrant exclusivement cette portée.
@@ -389,25 +508,25 @@ export function MissionCreationView({
               value={confirmationText}
               onChange={(e) => setConfirmationText(e.target.value)}
               placeholder="CONFIRMER"
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-sky-600"
+              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-md focus:outline-none focus:border-blue-700 focus:ring-1 focus:ring-blue-700"
               disabled={submitting}
             />
           </div>
         </div>
 
         {/* Footer actions */}
-        <div className="px-6 py-4 bg-slate-50/60 flex items-center justify-end gap-3 rounded-b-xl">
+        <div className="px-6 py-4 bg-slate-50/70 flex items-center justify-end gap-3 rounded-b-lg">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+            className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer"
           >
             Annuler
           </button>
           <button
             type="submit"
             disabled={submitting}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
           >
             <ShieldCheck className="w-4 h-4" />
             <span>{submitting ? 'Vérification de portée en cours…' : 'Soumettre à l’examen manuel'}</span>

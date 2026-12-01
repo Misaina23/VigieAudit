@@ -1,6 +1,22 @@
 import { jsPDF } from 'jspdf';
-import type { AuditMission } from '@shared/types/audit';
+import type { AuditMission, FindingRemediationStatus, OwaspControlStatus } from '@shared/types/audit';
 import { includeSafetyBoundaries } from '@shared/safetyPolicy';
+import { computeMissionSecurityPosture, evaluateMissionOwaspMatrix } from '@shared/owaspCatalog';
+
+const REMEDIATION_LABELS: Record<FindingRemediationStatus, string> = {
+  open: 'Ouvert',
+  in_progress: 'En cours',
+  fixed: 'Corrigé',
+  accepted_risk: 'Risque accepté',
+};
+
+const OWASP_STATUS_LABELS: Record<OwaspControlStatus, string> = {
+  not_evaluated: 'Non évalué',
+  compliant: 'Conforme',
+  partial: 'Partiel',
+  non_compliant: 'Non conforme',
+  not_applicable: 'Non applicable',
+};
 
 function escapeHtml(value: string): string {
   return value
@@ -112,12 +128,40 @@ export function exportMissionPdf(mission: AuditMission): void {
         y += 1;
       });
     }
+    if (ai.deltaComparison) {
+      y += 2;
+      addWrappedText('Évolution par rapport à l’analyse précédente :', 10, true, [29, 78, 216]);
+      addWrappedText(ai.deltaComparison.summaryText, 9, false, [51, 65, 85]);
+    }
   } else {
     addWrappedText(
       "L'interprétation IA n'a pas encore été générée pour cette mission. Seules les données techniques brutes sont incluses ci-dessous.",
       9.5,
       false,
       [100, 116, 139],
+    );
+  }
+
+  y += 5;
+
+  const posture = computeMissionSecurityPosture(mission);
+  const owaspMatrix = evaluateMissionOwaspMatrix(mission);
+  addWrappedText('2b. Score de posture et couverture OWASP Top 10 / ASVS', 11.5, true);
+  y += 2;
+  addWrappedText(
+    `Score de posture défensive : ${posture.score}/100 (Note ${posture.grade}) · Taux de remédiation : ${posture.remediationRatePercent}% · Constats actifs : ${posture.activeFindings} · Corrigés : ${posture.fixedFindings} · Couverture OWASP : ${posture.owaspEvaluatedCount}/${posture.owaspTotalCount}`,
+    9,
+    false,
+    [30, 41, 59],
+  );
+  y += 2;
+  for (const item of owaspMatrix) {
+    ensureSpace(8);
+    addWrappedText(
+      `${item.definition.code} (${item.definition.asvsChapter}) — ${item.definition.title} : ${OWASP_STATUS_LABELS[item.effectiveStatus]} (${item.openCount} ouvert(s), ${item.fixedCount} corrigé(s))${item.note ? ` · Note : ${item.note}` : ''}`,
+      8.5,
+      false,
+      [51, 65, 85],
     );
   }
 
@@ -158,6 +202,9 @@ export function exportMissionPdf(mission: AuditMission): void {
       if (f.isLikelyFalsePositive && f.falsePositiveReason) {
         addWrappedText(`Analyse faux positif : ${f.falsePositiveReason}`, 9, false, [180, 83, 9]);
       }
+      const rem = mission.remediations?.[f.findingId];
+      const remLabel = REMEDIATION_LABELS[rem?.status ?? 'open'];
+      addWrappedText(`Statut de remédiation : ${remLabel}${rem?.note ? ` — ${rem.note}` : ''}`, 8.5, true, [30, 64, 175]);
       addWrappedText(`Correction défensive : ${f.defensiveRemediation}`, 9, false, [22, 101, 52]);
       if (f.configurationExample) {
         addWrappedText(`Configuration recommandée : ${f.configurationExample}`, 8.5, false, [51, 65, 85]);
@@ -212,13 +259,19 @@ export function exportMissionWordDoc(mission: AuditMission): void {
       ? ai.findings
           .map((f) => {
             const sourceFinding = mission.rawImportedFindings.find((finding) => finding.id === f.findingId);
+            const rem = mission.remediations?.[f.findingId];
+            const remLabel = REMEDIATION_LABELS[rem?.status ?? 'open'];
             return `
           <tr>
-            <td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">${escapeHtml(f.severity)} (CVSS ${f.cvssEstimate.toFixed(1)})</td>
+            <td style="padding:8px;border:1px solid #cbd5e1;font-weight:bold;">
+              ${escapeHtml(f.severity)} (CVSS ${f.cvssEstimate.toFixed(1)})<br/>
+              <span style="font-size:11px;color:#1d4ed8;">Statut : ${escapeHtml(remLabel)}</span>
+            </td>
             <td style="padding:8px;border:1px solid #cbd5e1;">
               <strong>${escapeHtml(f.title)}</strong>${f.isLikelyFalsePositive ? ' <em>(Faux positif probable)</em>' : ''}<br/>
               <p style="margin:4px 0;">${escapeHtml(f.plainLanguageImpact)}</p>
               <p style="margin:4px 0;color:#475569;">${escapeHtml(f.justification)}</p>
+              ${rem?.note ? `<p style="margin:4px 0;color:#1e40af;"><strong>Note de suivi :</strong> ${escapeHtml(rem.note)}</p>` : ''}
               ${sourceFinding ? `<p style="margin:4px 0;color:#475569;"><strong>Preuve source (${escapeHtml(sourceFinding.sourceTool)}) :</strong> ${escapeHtml(sourceFinding.evidence)}</p>` : ''}
               ${sourceFinding?.confidence ? `<p style="margin:4px 0;color:#475569;">Confiance indiquée par le scanner : ${escapeHtml(sourceFinding.confidence)}</p>` : ''}
               ${sourceFinding?.affectedLocations?.length ? `<p style="margin:4px 0;color:#475569;">Emplacements : ${escapeHtml(sourceFinding.affectedLocations.join(', '))}</p>` : ''}
@@ -277,6 +330,28 @@ export function exportMissionWordDoc(mission: AuditMission): void {
         ? `<h3>Plan de vérification non destructif (exécution manuelle)</h3><ol>${ai.verificationPlan.map((step) => `<li>${escapeHtml(step)}</li>`).join('')}</ol><p>Ces suggestions ne sont pas exécutées par l’application. Respectez la période, la portée et les exclusions validées.</p>`
         : ''
     }
+    ${(() => {
+      const posture = computeMissionSecurityPosture(mission);
+      const owaspRows = evaluateMissionOwaspMatrix(mission)
+        .map(
+          (item) => `
+          <tr>
+            <td style="padding:6px;border:1px solid #cbd5e1;"><strong>${escapeHtml(item.definition.code)}</strong><br/><span style="font-size:11px;color:#475569;">${escapeHtml(item.definition.asvsChapter)}</span></td>
+            <td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(item.definition.title)}</td>
+            <td style="padding:6px;border:1px solid #cbd5e1;">${escapeHtml(OWASP_STATUS_LABELS[item.effectiveStatus])}</td>
+            <td style="padding:6px;border:1px solid #cbd5e1;">${item.openCount} ouvert(s) / ${item.fixedCount} corrigé(s)${item.note ? `<br/><span style="font-size:11px;color:#475569;">${escapeHtml(item.note)}</span>` : ''}</td>
+          </tr>`,
+        )
+        .join('');
+      return `
+        <h2>2b. Score de posture (${posture.score}/100 · Note ${posture.grade}) &amp; Matrice OWASP Top 10 / ASVS</h2>
+        <p>Taux de remédiation : <strong>${posture.remediationRatePercent}%</strong> · Constats actifs : ${posture.activeFindings} · Corrigés : ${posture.fixedFindings} · Couverture OWASP : ${posture.owaspEvaluatedCount}/${posture.owaspTotalCount}</p>
+        <table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
+          <thead><tr style="background:#f1f5f9;"><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Référentiel</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Domaine</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Statut</th><th style="padding:6px;border:1px solid #cbd5e1;text-align:left;">Détails</th></tr></thead>
+          <tbody>${owaspRows}</tbody>
+        </table>
+      `;
+    })()}
     <h2>3. Détails techniques et recommandations défensives</h2>
     <table style="width:100%;border-collapse:collapse;">
       <thead>

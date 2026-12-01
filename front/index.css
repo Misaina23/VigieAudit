@@ -9,8 +9,8 @@
 @layer base {
   body {
     font-family: var(--font-sans);
-    background-color: #f5f1e8;
-    color: #252921;
+    background-color: #f8fafc;
+    color: #0f172a;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
@@ -26,13 +26,13 @@
   }
 
   ::selection {
-    background: #e8c8ad;
-    color: #34291f;
+    background: #dbeafe;
+    color: #1e3a8a;
   }
 
   :focus-visible {
-    outline: 2px solid #bd7953;
-    outline-offset: 3px;
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
   }
 }
 

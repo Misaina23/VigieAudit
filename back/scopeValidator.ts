@@ -203,3 +203,64 @@ export async function validateTargetScope(
     checkedAt,
   };
 }
+
+export interface FindingsScopeCheckResult {
+  valid: boolean;
+  reason?: string;
+  blockedTargets: string[];
+}
+
+export function validateFindingsAgainstScope(
+  findings: Array<{ portOrPath: string; affectedLocations?: string[] }>,
+  authorizedDomains: string[],
+  exclusions: string[],
+): FindingsScopeCheckResult {
+  const blockedTargets: string[] = [];
+
+  for (const finding of findings) {
+    const candidates = [
+      finding.portOrPath,
+      ...(finding.affectedLocations ?? []),
+    ];
+
+    for (const rawCandidate of candidates) {
+      const candidate = rawCandidate.trim();
+      if (!candidate) continue;
+
+      let parsed: URL | null = null;
+      if (/^https?:\/\//i.test(candidate)) {
+        try {
+          parsed = new URL(candidate);
+        } catch {
+          continue;
+        }
+      } else if (/^[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(\/.*)?$/i.test(candidate)) {
+        try {
+          parsed = new URL(`https://${candidate}`);
+        } catch {
+          continue;
+        }
+      }
+
+      if (!parsed) continue;
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      const isExcluded = exclusions.some((excl) => targetHitsExclusion(parsed!, excl));
+      const isAuthorized = authorizedDomains.some((rule) => domainMatchesRule(host, rule));
+
+      if (!isAuthorized || isExcluded) {
+        blockedTargets.push(candidate);
+      }
+    }
+  }
+
+  const uniqueBlocked = [...new Set(blockedTargets)].slice(0, 8);
+  if (uniqueBlocked.length > 0) {
+    return {
+      valid: false,
+      blockedTargets: uniqueBlocked,
+      reason: `Import bloqué par le contrôle de portée : ${uniqueBlocked.join(', ')} est hors périmètre autorisé ou correspond à une exclusion.`,
+    };
+  }
+
+  return { valid: true, blockedTargets: [] };
+}

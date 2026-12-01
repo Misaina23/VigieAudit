@@ -14,7 +14,7 @@ export function AuditLogView({ token }: AuditLogViewProps) {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [page, setPage] = useState(1);
-  const pageSize = 20;
+  const pageSize = 4;
   const totalPages = Math.max(1, Math.ceil(logs.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const paginatedLogs = logs.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -85,7 +85,7 @@ export function AuditLogView({ token }: AuditLogViewProps) {
 
       {verification && (
         <div
-          className={`p-4 border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          className={`p-4 border rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
             verification.valid
               ? 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
               : 'bg-red-50 border-red-200 text-red-900'
@@ -115,12 +115,12 @@ export function AuditLogView({ token }: AuditLogViewProps) {
       )}
 
       {errorMsg && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-sm text-red-800">
+        <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
           {errorMsg}
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
         {loading ? (
           <div className="p-6 space-y-3 animate-pulse">
             {[1, 2, 3, 4].map((i) => (

@@ -1,49 +1,65 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Activity,
   FileCheck2,
   FolderKanban,
+  KeyRound,
+  LogOut,
   Menu,
   Plus,
   Scale,
-  Shield,
   ScrollText,
+  Shield,
+  Users,
   X,
 } from 'lucide-react';
-import type { AuditMission, UserProfile, UserSession } from '@shared/types/audit';
+import type { AuditMission, AuthStatusResponse, UserSession } from '@shared/types/audit';
 import { apiFetch } from './lib/api';
+import { LoginView } from './components/LoginView';
 import { MissionsDashboard } from './components/MissionsDashboard';
 import { MissionCreationView } from './components/MissionCreationView';
 import { MissionWorkspace } from './components/MissionWorkspace';
 import { AuditLogView } from './components/AuditLogView';
 import { ComplianceDocsView } from './components/ComplianceDocsView';
+import { UsersManagementView } from './components/UsersManagementView';
 
-type AppRoute = 'missions' | 'new_mission' | 'workspace' | 'audit_logs' | 'compliance';
+type AppRoute = 'missions' | 'new_mission' | 'workspace' | 'audit_logs' | 'users' | 'compliance';
+
+const ROLE_LABELS: Record<UserSession['user']['role'], string> = {
+  admin: 'Administrateur',
+  consultant: 'Consultant',
+  client_readonly: 'Client · Lecture seule',
+};
 
 export default function App() {
-  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [session, setSession] = useState<UserSession | null>(null);
   const [missions, setMissions] = useState<AuditMission[]>([]);
-  const [loadingMissions, setLoadingMissions] = useState(true);
-  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [loadingMissions, setLoadingMissions] = useState(false);
 
   const [route, setRoute] = useState<AppRoute>('missions');
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const openSessionForProfile = useCallback(async (userId?: string) => {
-    const res = await apiFetch('/api/auth/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId }),
-    });
-    if (!res.ok) {
-      const error = (await res.json()) as { error?: string };
-      throw new Error(error.error || 'Impossible d’ouvrir une session.');
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const loadAuthStatus = useCallback(async () => {
+    setAuthError(null);
+    try {
+      const res = await apiFetch('/api/auth/status');
+      if (!res.ok) {
+        const error = (await res.json()) as { error?: string };
+        throw new Error(error.error || 'Authentification indisponible.');
+      }
+      const data = (await res.json()) as AuthStatusResponse;
+      setAuthStatus(data);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Serveur indisponible.');
     }
-    const data = (await res.json()) as UserSession;
-    setSession(data);
-    return data;
   }, []);
 
   const fetchMissions = useCallback(async (token: string) => {
@@ -53,6 +69,10 @@ export default function App() {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
+        if (res.status === 401) {
+          setSession(null);
+          return;
+        }
         const error = (await res.json()) as { error?: string };
         throw new Error(error.error || 'Impossible de charger les missions.');
       }
@@ -64,41 +84,64 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const pRes = await apiFetch('/api/auth/profiles');
-        if (!pRes.ok) {
-          const error = (await pRes.json()) as { error?: string };
-          throw new Error(error.error || 'Authentification indisponible.');
-        }
-        const pData = (await pRes.json()) as { profiles?: UserProfile[] };
-        if (active && pData.profiles) {
-          setProfiles(pData.profiles);
-        }
-        const sess = await openSessionForProfile(pData.profiles?.[0]?.id);
-        if (active && sess?.token) {
-          await fetchMissions(sess.token);
-        }
-      } catch (error) {
-        if (active) {
-          setLoadingMissions(false);
-          setSessionError(error instanceof Error ? error.message : 'Session indisponible.');
-        }
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [openSessionForProfile, fetchMissions]);
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
 
-  const handleSwitchProfile = async (userId: string) => {
-    const sess = await openSessionForProfile(userId);
-    if (sess?.token) {
-      await fetchMissions(sess.token);
-      if (sess.user.role === 'client_readonly' && route === 'new_mission') {
-        setRoute('missions');
+  const handleAuthenticated = async (newSession: UserSession) => {
+    setSession(newSession);
+    setAuthStatus({ requiresSetup: false, hasEnvAdminPasscode: authStatus?.hasEnvAdminPasscode ?? false });
+    setRoute('missions');
+    setSelectedMissionId(null);
+    await fetchMissions(newSession.token);
+  };
+
+  const handleLogout = async () => {
+    const activeToken = session?.token;
+    setSession(null);
+    setMissions([]);
+    setSelectedMissionId(null);
+    setRoute('missions');
+    setMobileMenuOpen(false);
+
+    if (activeToken) {
+      try {
+        await apiFetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${activeToken}` },
+        });
+      } catch {
+        // Session already cleared from client memory
       }
+    }
+    await loadAuthStatus();
+  };
+
+  const handleChangeOwnPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) return;
+    setPasswordSaving(true);
+    setPasswordMsg(null);
+    try {
+      const res = await apiFetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setPasswordMsg({ type: 'err', text: data.error || 'Impossible de modifier le mot de passe.' });
+      } else {
+        setPasswordMsg({ type: 'ok', text: 'Mot de passe mis à jour avec succès.' });
+        setCurrentPassword('');
+        setNewPassword('');
+      }
+    } catch {
+      setPasswordMsg({ type: 'err', text: 'Erreur réseau lors du changement de mot de passe.' });
+    } finally {
+      setPasswordSaving(false);
     }
   };
 
@@ -115,6 +158,36 @@ export default function App() {
     });
   }, []);
 
+  if (!session) {
+    if (!authStatus) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 px-6">
+          {authError ? (
+            <div role="alert" className="max-w-md rounded-lg border border-red-200 bg-white p-6 text-center space-y-3">
+              <div className="text-sm font-medium text-red-700">{authError}</div>
+              <button
+                type="button"
+                onClick={() => void loadAuthStatus()}
+                className="inline-flex items-center justify-center rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer"
+              >
+                Réessayer
+              </button>
+            </div>
+          ) : (
+            <div className="text-sm text-slate-500">Vérification de la session…</div>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <LoginView
+        requiresSetup={authStatus.requiresSetup}
+        onAuthenticated={(sess) => void handleAuthenticated(sess)}
+      />
+    );
+  }
+
   const selectedMission = missions.find((m) => m.id === selectedMissionId) ?? null;
 
   const breadcrumbText = (() => {
@@ -124,6 +197,7 @@ export default function App() {
       return `Missions / ${selectedMission.refMission}`;
     }
     if (route === 'audit_logs') return 'Journal d’audit';
+    if (route === 'users') return 'Utilisateurs & Accès';
     return 'Conformité & Cadre légal';
   })();
 
@@ -132,56 +206,67 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
-  const navItems: Array<{ id: AppRoute; label: string; icon: typeof FolderKanban; hideForClient?: boolean }> = [
+  const navItems: Array<{
+    id: AppRoute;
+    label: string;
+    icon: typeof FolderKanban;
+    hideForClient?: boolean;
+    adminOnly?: boolean;
+  }> = [
     { id: 'missions', label: 'Missions', icon: FolderKanban },
     { id: 'new_mission', label: 'Nouvelle mission', icon: FileCheck2, hideForClient: true },
-    { id: 'audit_logs', label: 'Journal d’audit', icon: ScrollText },
+    { id: 'audit_logs', label: 'Journal d’audit', icon: ScrollText, adminOnly: true },
+    { id: 'users', label: 'Utilisateurs & Accès', icon: Users, adminOnly: true },
     { id: 'compliance', label: 'Conformité & Docs', icon: Scale },
   ];
 
   return (
-    <div className="min-h-screen flex bg-[#f5f1e8] text-[#252921]">
+    <div className="min-h-screen flex bg-slate-50 text-slate-900">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-950/55 backdrop-blur-sm lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
         />
       )}
 
-      {/* Application navigation */}
+      {/* Application Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-[272px] flex-col justify-between overflow-y-auto border-r border-white/10 bg-[#202a23] text-slate-300 shadow-2xl shadow-slate-950/10 transition-transform duration-200 lg:fixed lg:translate-x-0 lg:shadow-none ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-[248px] flex-col justify-between overflow-y-auto border-r border-slate-800 bg-slate-900 text-slate-300 transition-transform duration-200 lg:fixed lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="flex h-[76px] items-center justify-between border-b border-white/10 px-6">
-            <button type="button" onClick={() => navigate('missions')} className="group flex items-center gap-3 text-left">
-              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#d18a61] text-[#241e19] shadow-lg shadow-black/20 transition-transform group-hover:scale-105">
-                <Shield className="h-5 w-5" strokeWidth={2.5} />
+          <div className="flex h-14 items-center justify-between border-b border-slate-800 px-5">
+            <button
+              type="button"
+              onClick={() => navigate('missions')}
+              className="flex items-center gap-2.5 text-left cursor-pointer whitespace-nowrap"
+            >
+              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-white">
+                <Shield className="h-4 w-4" strokeWidth={2.2} />
               </span>
-              <span>
-                <span className="block font-display text-[17px] font-bold tracking-tight text-white">VigieAudit</span>
-                <span className="mt-0.5 block text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">Security workspace</span>
+              <span className="font-display text-[15px] font-semibold tracking-tight text-white">
+                VigieAudit
               </span>
             </button>
             <button
               type="button"
               aria-label="Fermer le menu"
               onClick={() => setMobileMenuOpen(false)}
-              className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
+              className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white lg:hidden cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="px-6 pb-2 pt-8 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">
-            Espace de travail
-          </div>
-          <nav aria-label="Navigation principale" className="space-y-1.5 px-3">
+          <nav aria-label="Navigation principale" className="space-y-1 px-3 py-4">
             {navItems
-              .filter((item) => !(item.hideForClient && session?.user.role === 'client_readonly'))
+              .filter((item) => {
+                if (item.hideForClient && session.user.role === 'client_readonly') return false;
+                if (item.adminOnly && session.user.role !== 'admin') return false;
+                return true;
+              })
               .map((item) => {
                 const Icon = item.icon;
                 const active =
@@ -191,79 +276,81 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
-                    className={`group relative flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-[13px] font-semibold transition-colors whitespace-nowrap ${
+                    className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       active
-                        ? 'bg-[#d18a61]/15 text-[#f1c7a6] shadow-inner shadow-white/5 before:absolute before:inset-y-2.5 before:left-0 before:w-0.5 before:rounded-full before:bg-[#d18a61]'
-                        : 'text-slate-400 hover:bg-white/[0.06] hover:text-white'
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-100'
                     }`}
                   >
-                    <Icon className={`h-[18px] w-[18px] shrink-0 ${active ? 'text-[#e6a77f]' : 'text-slate-500 group-hover:text-slate-300'}`} />
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-blue-400' : 'text-slate-500'}`} />
                     <span>{item.label}</span>
                   </button>
                 );
               })}
           </nav>
-          <div className="mx-5 mt-8 rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.07] to-white/[0.02] p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-              <Activity className="h-4 w-4 text-[#a9b88c]" />
-              Audit encadré
-            </div>
-            <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
-              Les vérifications restent limitées aux autorisations et portées déclarées.
-            </p>
-          </div>
         </div>
 
-        {/* Demo role switcher; production authentication is not configured. */}
-        <div className="space-y-3 border-t border-white/10 p-4">
-          <label htmlFor="roleSwitcher" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">
-            Profil de démonstration (développement)
-          </label>
-          <select
-            id="roleSwitcher"
-            value={session?.user.id ?? ''}
-            onChange={(e) => void handleSwitchProfile(e.target.value)}
-            className="w-full rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-medium text-slate-100 outline-none transition-colors focus:border-[#d18a61] focus:ring-2 focus:ring-[#d18a61]/20"
-          >
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({p.role === 'admin' ? 'Admin' : p.role === 'consultant' ? 'Consultant' : 'Client · Lecture seule'})
-              </option>
-            ))}
-          </select>
-          {session && (
-            <div className="truncate px-1 text-[11px] text-slate-500">{session.user.organization}</div>
-          )}
+        {/* Signed-in account & sign out */}
+        <div className="border-t border-slate-800 p-4 space-y-2.5">
+          <div className="min-w-0">
+            <div className="truncate text-xs font-medium text-white">{session.user.name}</div>
+            <div className="mt-0.5 truncate text-[11px] text-slate-400">
+              {ROLE_LABELS[session.user.role]} · {session.user.organization}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPasswordMsg(null);
+                setCurrentPassword('');
+                setNewPassword('');
+                setPasswordModalOpen(true);
+              }}
+              className="flex items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/40 px-2.5 py-2 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              <KeyRound className="h-3 w-3 shrink-0" />
+              <span>Mot de passe</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="flex items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/60 px-2.5 py-2 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="h-3 w-3 shrink-0" />
+              <span>Déconnexion</span>
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col lg:ml-[272px]">
-        {/* Top Bar Contract: Breadcrumb on left, max 1 primary CTA on right */}
-        <header className="sticky top-0 z-30 flex h-[68px] items-center justify-between gap-4 border-b border-[#e6dfd3] bg-[#fbfaf7]/95 px-4 shadow-[0_1px_3px_rgba(37,41,33,0.04)] backdrop-blur-xl sm:px-8">
+      <div className="flex min-w-0 flex-1 flex-col lg:ml-[248px]">
+        {/* Top Bar Contract: Breadcrumb on left, 1 primary CTA on right */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-slate-200 bg-white px-4 sm:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               aria-label="Ouvrir le menu"
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded-lg p-2 text-slate-600 transition-colors hover:bg-[#eee8dc] hover:text-slate-900 lg:hidden"
+              className="rounded-md p-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 lg:hidden cursor-pointer"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="h-5 w-5" />
             </button>
-            <div className="min-w-0">
-              <div className="truncate text-[11px] font-medium text-slate-400">VigieAudit <span className="px-1 text-slate-300">/</span> Workspace</div>
-              <div className="truncate text-sm font-semibold text-slate-700">{breadcrumbText}</div>
+            <div className="truncate text-sm font-medium text-slate-700">
+              <span className="text-slate-400">VigieAudit / </span>
+              <span className="text-slate-900">{breadcrumbText}</span>
             </div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            {session?.user.role !== 'client_readonly' && route !== 'new_mission' && (
+            {session.user.role !== 'client_readonly' && route !== 'new_mission' && (
               <button
                 type="button"
                 onClick={() => navigate('new_mission')}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-[#343c31] px-4 py-2.5 text-xs font-semibold text-[#fffdf8] shadow-lg shadow-[#343c31]/10 transition-all hover:-translate-y-0.5 hover:bg-[#252d24] hover:shadow-[#343c31]/15"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="h-3.5 w-3.5" />
                 <span>Nouvelle mission</span>
               </button>
             )}
@@ -271,15 +358,8 @@ export default function App() {
         </header>
 
         {/* Viewport */}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-7 lg:p-9">
-          {!session ? (
-            <div
-              role={sessionError ? 'alert' : undefined}
-              className={`py-16 text-center text-sm ${sessionError ? 'text-red-700' : 'text-slate-500'}`}
-            >
-              {sessionError || 'Initialisation de l’authentification…'}
-            </div>
-          ) : route === 'missions' ? (
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
+          {route === 'missions' ? (
             <MissionsDashboard
               missions={missions}
               loading={loadingMissions}
@@ -305,13 +385,88 @@ export default function App() {
               onBack={() => navigate('missions')}
               onMissionUpdated={handleMissionUpdated}
             />
-          ) : route === 'audit_logs' ? (
+          ) : route === 'audit_logs' && session.user.role === 'admin' ? (
             <AuditLogView token={session.token} />
+          ) : route === 'users' && session.user.role === 'admin' ? (
+            <UsersManagementView token={session.token} currentUserId={session.user.id} />
           ) : (
             <ComplianceDocsView />
           )}
         </main>
       </div>
+
+      {passwordModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="own-pw-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <form
+            onSubmit={(e) => void handleChangeOwnPassword(e)}
+            className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 space-y-4 shadow-xl"
+          >
+            <h3 id="own-pw-title" className="text-base font-semibold text-slate-900">
+              Changer mon mot de passe
+            </h3>
+            {passwordMsg && (
+              <div
+                className={`rounded-md border px-3 py-2 text-xs font-medium ${
+                  passwordMsg.type === 'ok'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-red-200 bg-red-50 text-red-800'
+                }`}
+              >
+                {passwordMsg.text}
+              </div>
+            )}
+            <div>
+              <label htmlFor="own-current-pw" className="block text-xs font-medium text-slate-700 mb-1">
+                Mot de passe actuel *
+              </label>
+              <input
+                id="own-current-pw"
+                type="password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="own-new-pw" className="block text-xs font-medium text-slate-700 mb-1">
+                Nouveau mot de passe *
+              </label>
+              <input
+                id="own-new-pw"
+                type="password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="8 caractères minimum"
+                className="w-full rounded-md border border-slate-200 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPasswordModalOpen(false)}
+                className="rounded-md border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer"
+              >
+                Fermer
+              </button>
+              <button
+                type="submit"
+                disabled={passwordSaving}
+                className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50 cursor-pointer"
+              >
+                {passwordSaving ? 'Mise à jour…' : 'Mettre à jour'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

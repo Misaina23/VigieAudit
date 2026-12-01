@@ -145,3 +145,78 @@ test('existing repeated findings are consolidated before the next import', () =>
   assert.deepEqual(merged.findings[0].affectedLocations, ['/one', '/two']);
   assert.equal(merged.duplicateCount, 0);
 });
+
+test('SARIF v2.1 import extracts rules, severity, CWE and artifact URIs', () => {
+  const sarif = JSON.stringify({
+    version: '2.1.0',
+    runs: [{
+      tool: {
+        driver: {
+          name: 'Semgrep',
+          rules: [{
+            id: 'rule-xss',
+            shortDescription: { text: 'Reflected XSS risk' },
+            properties: { tags: ['CWE-79'] },
+            help: { text: 'Encode output before rendering.' },
+          }],
+        },
+      },
+      results: [{
+        ruleId: 'rule-xss',
+        level: 'error',
+        message: { text: 'Unescaped input reaches template.' },
+        locations: [{ physicalLocation: { artifactLocation: { uri: 'https://approved.example.org/search' } } }],
+      }],
+    }],
+  });
+
+  const findings = parseRawToolOutput(sarif, 'sarif');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].sourceTool, 'sarif');
+  assert.equal(findings[0].rawSeverity, 'High');
+  assert.equal(findings[0].cveOrCwe, 'CWE-79');
+  assert.equal(findings[0].portOrPath, 'https://approved.example.org/search');
+});
+
+test('Nuclei JSONL import parses multi-line findings cleanly', () => {
+  const jsonl = [
+    JSON.stringify({
+      'template-id': 'tls-version',
+      info: { name: 'Legacy TLS', severity: 'medium', description: 'TLS 1.1 enabled', classification: { 'cwe-id': ['CWE-326'] } },
+      'matched-at': 'https://approved.example.org:443',
+    }),
+    JSON.stringify({
+      'template-id': 'exposed-panel',
+      info: { name: 'Admin panel', severity: 'high', remediation: 'Restrict access' },
+      'matched-at': 'https://approved.example.org/admin',
+    }),
+  ].join('\n');
+
+  const findings = parseRawToolOutput(jsonl, 'nuclei');
+  assert.equal(findings.length, 2);
+  assert.equal(findings[0].sourceTool, 'nuclei');
+  assert.equal(findings[0].cveOrCwe, 'CWE-326');
+  assert.equal(findings[1].rawSeverity, 'high');
+});
+
+test('Burp Suite XML import decodes issue details and base64 descriptions', () => {
+  const xml = `<?xml version="1.0"?>
+  <issues>
+    <issue>
+      <name>Missing Strict-Transport-Security</name>
+      <severity>Low</severity>
+      <confidence>Certain</confidence>
+      <host>https://approved.example.org</host>
+      <path>/login</path>
+      <issueDetail>HSTS header not observed on HTTPS response.</issueDetail>
+      <remediationBackground>Enable HSTS header.</remediationBackground>
+    </issue>
+  </issues>`;
+
+  const findings = parseRawToolOutput(xml, 'burp');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].sourceTool, 'burp');
+  assert.equal(findings[0].portOrPath, 'https://approved.example.org/login');
+  assert.match(findings[0].evidence, /HSTS header not observed/);
+});
+

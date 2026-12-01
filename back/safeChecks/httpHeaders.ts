@@ -1,8 +1,10 @@
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
 import type { RawScanFinding } from '@shared/types/audit';
 import type { SafeCheckContext, SafeCheckModule } from './types';
-import { buildFinding } from './types';
+import { buildFinding, sleepWithAbort, throwIfAborted } from './types';
 
 const SECURITY_HEADERS = [
   'strict-transport-security',
@@ -20,44 +22,75 @@ const SENSITIVE_PATHS = [
   '/.htaccess',
   '/phpinfo.php',
   '/server-status',
+  '/robots.txt',
   '/.well-known/security.txt',
 ] as const;
 
-function request(
-  url: string,
+function pinnedRequest(
+  ctx: SafeCheckContext,
+  pathAndQuery: string,
   method = 'GET',
   timeoutMs = 8000,
+  extraHeaders: Record<string, string> = {},
 ): Promise<{ statusCode: number; headers: http.IncomingHttpHeaders; body: string }> {
+  throwIfAborted(ctx.signal);
   return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
-    const lib = parsed.protocol === 'https:' ? https : http;
+    const lib = ctx.protocol === 'https:' ? https : http;
+    const isIpHost = net.isIP(ctx.hostname) !== 0;
+
     const req = lib.request(
       {
-        hostname: parsed.hostname,
-        port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
-        path: parsed.pathname + parsed.search,
+        protocol: ctx.protocol,
+        hostname: ctx.resolvedIp,
+        port: ctx.port,
+        path: pathAndQuery,
         method,
         timeout: timeoutMs,
+        ...(ctx.protocol === 'https:' && !isIpHost
+          ? {
+              servername: ctx.hostname,
+              checkServerIdentity: (_host: string, certificate: tls.PeerCertificate) =>
+                tls.checkServerIdentity(ctx.hostname, certificate),
+            }
+          : {}),
         headers: {
-          'User-Agent': 'VigieAudit-SafeChecks/1.0 (+authorized-security-audit)',
+          Host: ctx.hostHeader,
+          'User-Agent': 'VigieAudit-SafeChecks/1.1 (+authorized-security-audit)',
           Accept: '*/*',
           Connection: 'close',
+          ...extraHeaders,
         },
       },
       (res) => {
         let body = '';
         res.on('data', (chunk) => {
-          body += chunk.toString();
+          if (body.length < 24_000) {
+            body += chunk.toString().slice(0, 24_000 - body.length);
+          }
         });
         res.on('end', () => {
+          ctx.signal?.removeEventListener('abort', onAbort);
           resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, body });
         });
       },
     );
+
+    const onAbort = () => {
+      const err = new Error('Exécution interrompue par arrêt d’urgence.');
+      err.name = 'AbortError';
+      req.destroy(err);
+    };
+    ctx.signal?.addEventListener('abort', onAbort, { once: true });
+
     req.on('timeout', () => {
+      ctx.signal?.removeEventListener('abort', onAbort);
       req.destroy(new Error('Délai de requête dépassé'));
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      ctx.signal?.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+    req.end();
   });
 }
 
@@ -66,7 +99,13 @@ export async function httpHeadersCheck(ctx: SafeCheckContext): Promise<RawScanFi
   let index = 1;
 
   try {
-    const { statusCode, headers } = await request(`${ctx.protocol}//${ctx.hostname}${ctx.pathname || '/'}`);
+    const { statusCode, headers } = await pinnedRequest(
+      ctx,
+      ctx.pathname || '/',
+      'GET',
+      8000,
+      { Origin: 'https://cors-probe.invalid' },
+    );
 
     const missingHeaders: string[] = [];
     const weakHeaders: Array<{ name: string; value: string }> = [];
@@ -100,12 +139,49 @@ export async function httpHeadersCheck(ctx: SafeCheckContext): Promise<RawScanFi
       findings.push(buildFinding({
         sourceTool: 'safe_checks',
         index: index++,
-        title: `Politque ${w.name} permissive`,
+        title: `Politique ${w.name} permissive`,
         category: 'Configuration HTTP',
         rawSeverity: 'Faible',
         portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${ctx.pathname || '/'}`,
         evidence: `En-tête ${w.name} présent mais permissif : ${w.value}.`,
       }));
+    }
+
+    // Check CORS misconfigurations (reflected arbitrary Origin or wildcard with credentials)
+    const acao = headers['access-control-allow-origin']
+      ? String(headers['access-control-allow-origin']).trim()
+      : '';
+    const acac = headers['access-control-allow-credentials']
+      ? String(headers['access-control-allow-credentials']).trim().toLowerCase() === 'true'
+      : false;
+    if (acao === 'https://cors-probe.invalid' || (acao === '*' && acac)) {
+      findings.push(buildFinding({
+        sourceTool: 'safe_checks',
+        index: index++,
+        title: 'Politique CORS permissive ou reflétant une origine tierce',
+        category: 'Configuration HTTP',
+        rawSeverity: acac ? 'Élevé' : 'Moyen',
+        portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${ctx.pathname || '/'}`,
+        evidence: `Access-Control-Allow-Origin: ${acao}${acac ? ' avec Access-Control-Allow-Credentials: true' : ''}.`,
+        cveOrCwe: 'CWE-942',
+      }));
+    }
+
+    // Check redirect behavior when target is HTTP
+    if (ctx.protocol === 'http:' && statusCode >= 300 && statusCode < 400) {
+      const location = String(headers['location'] ?? '');
+      if (!location.toLowerCase().startsWith('https://')) {
+        findings.push(buildFinding({
+          sourceTool: 'safe_checks',
+          index: index++,
+          title: 'Redirection HTTP ne basculant pas vers HTTPS',
+          category: 'Transport & Chiffrement',
+          rawSeverity: 'Moyen',
+          portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${ctx.pathname || '/'}`,
+          evidence: `Redirection ${statusCode} vers "${location || 'non précisée'}" sans passage explicite à HTTPS.`,
+          cveOrCwe: 'CWE-319',
+        }));
+      }
     }
 
     const server = headers['server'];
@@ -168,6 +244,7 @@ export async function httpHeadersCheck(ctx: SafeCheckContext): Promise<RawScanFi
       }));
     }
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
     findings.push(buildFinding({
       sourceTool: 'safe_checks',
       index: index++,
@@ -187,8 +264,9 @@ export async function httpMethodsCheck(ctx: SafeCheckContext): Promise<RawScanFi
   let index = 1;
 
   try {
-    const { statusCode, headers } = await request(`${ctx.protocol}//${ctx.hostname}${ctx.pathname || '/'}`, 'OPTIONS');
-    const allow = headers['allow'] || headers['Access-Control-Allow-Methods'];
+    await sleepWithAbort(Math.ceil(1000 / Math.max(1, ctx.rateLimitRps)), ctx.signal);
+    const { statusCode, headers } = await pinnedRequest(ctx, ctx.pathname || '/', 'OPTIONS');
+    const allow = headers['allow'] || headers['access-control-allow-methods'];
     const methods = allow ? String(allow).split(',').map((m) => m.trim()).filter(Boolean) : [];
 
     const dangerous = ['PUT', 'DELETE', 'PATCH', 'TRACE', 'CONNECT'];
@@ -217,6 +295,7 @@ export async function httpMethodsCheck(ctx: SafeCheckContext): Promise<RawScanFi
       }));
     }
   } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
     findings.push(buildFinding({
       sourceTool: 'safe_checks',
       index: index++,
@@ -234,38 +313,64 @@ export async function httpMethodsCheck(ctx: SafeCheckContext): Promise<RawScanFi
 export async function sensitivePathsCheck(ctx: SafeCheckContext): Promise<RawScanFinding[]> {
   const findings: RawScanFinding[] = [];
   let index = 1;
+  const delayMs = Math.ceil(1000 / Math.max(1, ctx.rateLimitRps));
 
-  for (const path of SENSITIVE_PATHS) {
+  for (const probePath of SENSITIVE_PATHS) {
+    await sleepWithAbort(delayMs, ctx.signal);
     try {
-      const { statusCode } = await request(`${ctx.protocol}//${ctx.hostname}${path}`, 'GET', 5000);
-      if (statusCode === 200 || statusCode === 301 || statusCode === 302) {
+      const { statusCode } = await pinnedRequest(ctx, probePath, 'GET', 5000);
+      if (probePath === '/.well-known/security.txt') {
+        if (statusCode === 404) {
+          findings.push(buildFinding({
+            sourceTool: 'safe_checks',
+            index: index++,
+            title: 'Fichier /.well-known/security.txt absent',
+            category: 'Gouvernance & Signalement',
+            rawSeverity: 'Informatif',
+            portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${probePath}`,
+            evidence: 'Aucun fichier security.txt publié pour orienter les signalements de vulnérabilités.',
+          }));
+        }
+        continue;
+      }
+      if (probePath === '/robots.txt') {
+        continue;
+      }
+      if (statusCode === 200) {
         findings.push(buildFinding({
           sourceTool: 'safe_checks',
           index: index++,
-          title: `Chemin sensible accessible : ${path}`,
+          title: `Chemin sensible accessible : ${probePath}`,
           category: 'Fuite d’information',
-          rawSeverity: 'Faible',
-          portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${path}`,
-          evidence: `La requête GET sur ${path} a retourné le statut HTTP ${statusCode}. Ce chemin peut exposer des informations techniques ou de configuration.`,
+          rawSeverity: 'Moyen',
+          portOrPath: `${ctx.protocol.toUpperCase()}/${ctx.port}${probePath}`,
+          evidence: `La requête GET (IP épinglée ${ctx.resolvedIp}) sur ${probePath} a retourné HTTP ${statusCode}. Vérifiez que ce fichier technique ou de configuration n’est pas exposé publiquement.`,
+          cveOrCwe: 'CWE-200',
         }));
       }
-    } catch {
-      // Ignore individual path failures; they are optional probes
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
     }
   }
 
   return findings;
 }
 
-export const httpChecksModule: SafeCheckModule = {
-  id: 'http_defensive',
-  label: 'Vérifications HTTP défensives (en-têtes, méthodes, chemins)',
+export const httpHeadersCheckModule: SafeCheckModule = {
+  id: 'http_headers_defensive',
+  label: 'Vérifications HTTP légères (en-têtes, CORS, cookies, redirection, OPTIONS)',
   run: async (ctx) => {
-    const findings = [
+    return [
       ...(await httpHeadersCheck(ctx)),
       ...(await httpMethodsCheck(ctx)),
-      ...(await sensitivePathsCheck(ctx)),
     ];
-    return findings;
+  },
+};
+
+export const httpSurfaceCheckModule: SafeCheckModule = {
+  id: 'http_surface_defensive',
+  label: 'Vérifications de surface HTTP bornées (fichiers sensibles & security.txt)',
+  run: async (ctx) => {
+    return sensitivePathsCheck(ctx);
   },
 };

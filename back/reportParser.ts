@@ -2,7 +2,7 @@ import type { RawScanFinding } from '@shared/types/audit';
 
 const MAX_IMPORTED_FINDINGS = 500;
 const MAX_FIELD_LENGTH = 4_000;
-const IMPORTABLE_TOOLS = ['nmap', 'owasp_zap', 'nikto', 'testssl'] as const;
+const IMPORTABLE_TOOLS = ['nmap', 'owasp_zap', 'nikto', 'testssl', 'sarif', 'nuclei', 'burp'] as const;
 type ImportableTool = (typeof IMPORTABLE_TOOLS)[number];
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -39,7 +39,7 @@ function uniqueStrings(values: unknown[], limit = 30): string[] {
 function validateTool(tool?: string): ImportableTool | undefined {
   if (!tool) return undefined;
   if ((IMPORTABLE_TOOLS as readonly string[]).includes(tool)) return tool as ImportableTool;
-  throw new Error('Outil source invalide. Choisissez Nmap, OWASP ZAP, Nikto ou testssl.sh.');
+  throw new Error('Outil source invalide. Choisissez Nmap, OWASP ZAP, Nikto, testssl.sh, SARIF, Nuclei ou Burp Suite.');
 }
 
 function ensureFindingLimit(findings: RawScanFinding[]): RawScanFinding[] {
@@ -191,6 +191,169 @@ function parseNmapXml(xml: string): RawScanFinding[] {
   return findings;
 }
 
+function parseSarif(parsed: Record<string, unknown>): RawScanFinding[] {
+  const findings: RawScanFinding[] = [];
+  let index = 1;
+
+  for (const runRaw of asList(parsed.runs)) {
+    const run = asRecord(runRaw);
+    if (!run) continue;
+
+    const toolObj = asRecord(run.tool);
+    const driver = asRecord(toolObj?.driver);
+    const toolName = asText(driver?.name, 'SARIF');
+    const ruleMap = new Map<string, Record<string, unknown>>();
+    for (const ruleRaw of asList(driver?.rules)) {
+      const rule = asRecord(ruleRaw);
+      const id = asText(rule?.id);
+      if (rule && id) ruleMap.set(id, rule);
+    }
+
+    for (const resultRaw of asList(run.results)) {
+      const result = asRecord(resultRaw);
+      if (!result) continue;
+
+      const ruleId = asText(result.ruleId);
+      const rule = ruleId ? ruleMap.get(ruleId) : undefined;
+      const ruleProps = asRecord(rule?.properties);
+      const resultProps = asRecord(result.properties);
+
+      const level = asText(result.level || asRecord(rule?.defaultConfiguration)?.level, 'warning').toLowerCase();
+      const rawSeverity =
+        level === 'error'
+          ? 'High'
+          : level === 'warning'
+            ? 'Medium'
+            : level === 'note'
+              ? 'Low'
+              : 'Info';
+
+      const msg = asRecord(result.message);
+      const ruleShortDesc = asRecord(rule?.shortDescription);
+      const ruleFullDesc = asRecord(rule?.fullDescription);
+      const ruleHelp = asRecord(rule?.help);
+
+      const locations = asList(result.locations)
+        .map(asRecord)
+        .map((loc) => {
+          const phys = asRecord(loc?.physicalLocation);
+          const artifact = asRecord(phys?.artifactLocation);
+          const region = asRecord(phys?.region);
+          const uri = asText(artifact?.uri);
+          const line = asText(region?.startLine);
+          if (!uri) return '';
+          return line ? `${uri}:${line}` : uri;
+        })
+        .filter(Boolean);
+
+      const tags = uniqueStrings([ruleProps?.tags, resultProps?.tags], 15);
+      const cweOrCve = tags.find((t) => /^(CWE|CVE)-\d+/i.test(t))?.toUpperCase() ||
+        (ruleId && /^(CWE|CVE)-\d+/i.test(ruleId) ? ruleId.toUpperCase() : undefined);
+
+      findings.push({
+        id: `SARIF-${String(index++).padStart(3, '0')}`,
+        sourceTool: 'sarif',
+        title: asText(ruleShortDesc?.text || rule?.name || ruleId || msg?.text, 'Observation SARIF'),
+        category: `Analyse Statique / DAST (${toolName})`,
+        rawSeverity,
+        portOrPath: locations[0] || '/',
+        evidence: asText(msg?.text || ruleFullDesc?.text, 'Aucun détail fourni par SARIF.'),
+        sourceRecommendation: asText(ruleHelp?.text || ruleProps?.remediation) || undefined,
+        references: uniqueStrings([rule?.helpUri, resultProps?.reference], 10),
+        affectedLocations: locations,
+        ...(cweOrCve ? { cveOrCwe: cweOrCve } : {}),
+      });
+    }
+  }
+  return findings;
+}
+
+function parseNucleiEntries(entries: unknown[]): RawScanFinding[] {
+  const findings: RawScanFinding[] = [];
+  let index = 1;
+
+  for (const item of entries) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const info = asRecord(rec.info);
+    if (!info && !rec['template-id']) continue;
+
+    const classification = asRecord(info?.classification);
+    const matchedAt = asText(rec['matched-at'] || rec.matched || rec.host || rec.url, '/');
+    const rawCve = classification?.['cve-id'];
+    const rawCwe = classification?.['cwe-id'];
+    const cve = asText(Array.isArray(rawCve) ? rawCve[0] : rawCve);
+    const cwe = asText(Array.isArray(rawCwe) ? rawCwe[0] : rawCwe);
+    const cveOrCwe = cve || cwe || undefined;
+    const extracted = uniqueStrings([rec['extracted-results']], 8);
+    const evidenceParts = [
+      asText(info?.description),
+      extracted.length > 0 ? `Éléments extraits : ${extracted.join(', ')}` : '',
+      rec['template-id'] ? `Template : ${asText(rec['template-id'])}` : '',
+    ].filter(Boolean);
+
+    findings.push({
+      id: `NUCLEI-${String(index++).padStart(3, '0')}`,
+      sourceTool: 'nuclei',
+      title: asText(info?.name || rec['template-id'], 'Observation Nuclei'),
+      category: asText(info?.tags ? (Array.isArray(info.tags) ? info.tags.slice(0, 2).join(', ') : info.tags) : 'Surface Web (Nuclei)'),
+      rawSeverity: asText(info?.severity, 'info'),
+      portOrPath: matchedAt,
+      evidence: evidenceParts.join(' · ') || 'Observation détectée par Nuclei.',
+      sourceRecommendation: asText(info?.remediation) || undefined,
+      references: uniqueStrings([info?.reference], 10),
+      affectedLocations: matchedAt === '/' ? [] : [matchedAt],
+      ...(cveOrCwe ? { cveOrCwe: cveOrCwe.toUpperCase() } : {}),
+    });
+  }
+  return findings;
+}
+
+function parseBurpXml(xml: string): RawScanFinding[] {
+  const findings: RawScanFinding[] = [];
+  const issueRegex = /<issue\b[^>]*>([\s\S]*?)<\/issue>/gi;
+  let match: RegExpExecArray | null;
+
+  const extractTag = (block: string, tagName: string): string => {
+    const tagMatch = block.match(new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i'));
+    if (!tagMatch) return '';
+    const inner = tagMatch[1].replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, '$1');
+    return asText(decodeXml(inner));
+  };
+
+  while ((match = issueRegex.exec(xml)) !== null) {
+    const block = match[1];
+    const index = findings.length + 1;
+    const name = extractTag(block, 'name') || `Alerte Burp #${index}`;
+    const host = extractTag(block, 'host');
+    const pathPart = extractTag(block, 'path') || '/';
+    const location = host
+      ? (host.startsWith('http') ? `${host.replace(/\/$/, '')}${pathPart.startsWith('/') ? pathPart : `/${pathPart}`}` : `${host}${pathPart}`)
+      : pathPart;
+    const severity = extractTag(block, 'severity') || 'Information';
+    const confidence = extractTag(block, 'confidence') || undefined;
+    const detail = extractTag(block, 'issueDetail') || extractTag(block, 'issueBackground');
+    const remediation = extractTag(block, 'remediationDetail') || extractTag(block, 'remediationBackground');
+    const classifications = extractTag(block, 'vulnerabilityClassifications');
+    const cweMatch = classifications.match(/CWE-\d+/i)?.[0]?.toUpperCase();
+
+    findings.push({
+      id: `BURP-${String(index).padStart(3, '0')}`,
+      sourceTool: 'burp',
+      title: name,
+      category: 'Analyse Applicative (Burp Suite)',
+      rawSeverity: severity,
+      portOrPath: location,
+      evidence: detail || 'Aucun détail supplémentaire fourni dans l’export Burp XML.',
+      confidence,
+      sourceRecommendation: remediation || undefined,
+      affectedLocations: location === '/' ? [] : [location],
+      ...(cweMatch ? { cveOrCwe: cweMatch } : {}),
+    });
+  }
+  return findings;
+}
+
 export function parseRawToolOutput(
   rawText: string,
   declaredTool?: RawScanFinding['sourceTool'],
@@ -202,6 +365,25 @@ export function parseRawToolOutput(
   }
 
   const tool = validateTool(declaredTool);
+
+  // Support Nuclei JSONL (multiple JSON objects separated by newlines)
+  if ((trimmed.startsWith('{') && trimmed.includes('\n{')) || tool === 'nuclei') {
+    const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (lines.length > 1 && lines.every((line) => line.startsWith('{'))) {
+      const parsedLines = lines.map((line) => {
+        try {
+          return JSON.parse(line) as unknown;
+        } catch {
+          return null;
+        }
+      }).filter(Boolean);
+      const nucleiFindings = parseNucleiEntries(parsedLines);
+      if (nucleiFindings.length > 0) {
+        return ensureFindingLimit(nucleiFindings);
+      }
+    }
+  }
+
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     let parsed: unknown;
     try {
@@ -211,11 +393,19 @@ export function parseRawToolOutput(
     }
 
     if (Array.isArray(parsed)) {
+      const nucleiItems = parseNucleiEntries(parsed);
+      if (nucleiItems.length > 0) return ensureFindingLimit(nucleiItems);
       return ensureFindingLimit(parseNormalizedArray(parsed, tool));
     }
 
     const record = asRecord(parsed);
     if (!record) throw new Error('Format JSON non reconnu.');
+    if (Array.isArray(record.runs) && (tool === 'sarif' || record.$schema || record.version === '2.1.0')) {
+      return ensureFindingLimit(parseSarif(record));
+    }
+    if (record['template-id'] || record.info) {
+      return ensureFindingLimit(parseNucleiEntries([record]));
+    }
     if (Array.isArray(record.site)) return ensureFindingLimit(parseZap(record));
     if (Array.isArray(record.vulnerabilities)) return ensureFindingLimit(parseNikto(record));
     if (Array.isArray(record.findings) || Array.isArray(record.results)) {
@@ -226,12 +416,16 @@ export function parseRawToolOutput(
     }
   }
 
+  if (trimmed.includes('<issues') || /<issue\b/.test(trimmed)) {
+    return ensureFindingLimit(parseBurpXml(trimmed));
+  }
+
   if (trimmed.includes('<nmaprun') || /<port\b/.test(trimmed)) {
     return ensureFindingLimit(parseNmapXml(trimmed));
   }
 
   throw new Error(
-    'Format non reconnu. Formats pris en charge : JSON OWASP ZAP, JSON Nikto, JSON testssl.sh ou normalisé, XML Nmap.',
+    'Format non reconnu. Formats pris en charge : SARIF, Nuclei JSON/JSONL, Burp Suite XML, OWASP ZAP JSON, Nikto JSON, testssl.sh JSON, Nmap XML.',
   );
 }
 

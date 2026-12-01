@@ -13,6 +13,24 @@ export interface UserSession {
   user: UserProfile;
 }
 
+export interface AuthStatusResponse {
+  requiresSetup: boolean;
+  hasEnvAdminPasscode: boolean;
+}
+
+export interface ManagedUserSummary extends UserProfile {
+  createdAt: string;
+  active: boolean;
+}
+
+export interface DirectoryUserSummary {
+  id: string;
+  name: string;
+  role: UserRole;
+  organization: string;
+  active: boolean;
+}
+
 export type AuthorizationRigor =
   | 'signed_document'
   | 'owner_email'
@@ -116,7 +134,16 @@ export interface PassiveReconResult {
 
 export interface RawScanFinding {
   id: string;
-  sourceTool: 'passive_recon' | 'safe_checks' | 'nmap' | 'owasp_zap' | 'nikto' | 'testssl';
+  sourceTool:
+    | 'passive_recon'
+    | 'safe_checks'
+    | 'nmap'
+    | 'owasp_zap'
+    | 'nikto'
+    | 'testssl'
+    | 'sarif'
+    | 'nuclei'
+    | 'burp';
   title: string;
   category: string;
   rawSeverity: string;
@@ -152,6 +179,43 @@ export interface ScanExecution {
   rawOutputSummary: string;
 }
 
+export type FindingRemediationStatus = 'open' | 'in_progress' | 'fixed' | 'accepted_risk';
+
+export interface FindingRemediationRecord {
+  status: FindingRemediationStatus;
+  note?: string;
+  updatedBy?: string;
+  updatedAt: string;
+}
+
+export interface AiDeltaComparison {
+  previousGeneratedAt: string;
+  previousOverallRiskLevel: AuditFindingSeverity;
+  resolvedFindings: string[];
+  newFindings: string[];
+  persistentFindings: string[];
+  summaryText: string;
+}
+
+export interface AiInterpretationSnapshot {
+  generatedAt: string;
+  overallRiskLevel: AuditFindingSeverity;
+  findingsCount: number;
+  findingEntries: Array<{
+    fingerprint: string;
+    title: string;
+    severity: AuditFindingSeverity;
+  }>;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  authorName?: string;
+  content: string;
+  createdAt: string;
+}
+
 export interface AiInterpretedFinding {
   findingId: string;
   title: string;
@@ -175,6 +239,10 @@ export interface AiInterpretation {
   verificationPlan?: string[];
   findings: AiInterpretedFinding[];
   complianceNote: string;
+  batchCount?: number;
+  processedFindingsCount?: number;
+  omittedFindingsCount?: number;
+  deltaComparison?: AiDeltaComparison;
 }
 
 export interface ScopeValidationResult {
@@ -185,10 +253,54 @@ export interface ScopeValidationResult {
   checkedAt: string;
 }
 
+export type OwaspControlStatus =
+  | 'not_evaluated'
+  | 'compliant'
+  | 'partial'
+  | 'non_compliant'
+  | 'not_applicable';
+
+export interface OwaspControlRecord {
+  status: OwaspControlStatus;
+  note?: string;
+  updatedBy?: string;
+  updatedAt: string;
+}
+
+export type ReadinessChecklistKey =
+  | 'scope_signed'
+  | 'test_accounts_synthetic'
+  | 'maintenance_window'
+  | 'emergency_contact'
+  | 'backup_verified'
+  | 'waf_allowlist_notified';
+
+export interface ReadinessChecklistItem {
+  checked: boolean;
+  note?: string;
+  updatedBy?: string;
+  updatedAt: string;
+}
+
+export interface MissionSecurityPosture {
+  score: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'E';
+  totalFindings: number;
+  activeFindings: number;
+  fixedFindings: number;
+  acceptedRiskFindings: number;
+  falsePositiveCount: number;
+  remediationRatePercent: number;
+  owaspEvaluatedCount: number;
+  owaspTotalCount: number;
+  severityCounts: Record<AuditFindingSeverity, number>;
+}
+
 export interface AuditMission {
   id: string;
   refMission: string;
   createdByUserId?: string;
+  assignedUserIds?: string[];
   clientOrganization?: string;
   clientName: string;
   consultantName: string;
@@ -202,6 +314,9 @@ export interface AuditMission {
   authorizationEndDate?: string;
   proofSummary: string;
   proofEncryptedFingerprint: string;
+  proofAttachmentName?: string;
+  proofAttachmentMime?: string;
+  proofAttachmentFingerprint?: string;
   authorizationReview?: AuthorizationReview;
   scopeValidation: ScopeValidationResult;
   status: MissionStatus;
@@ -210,7 +325,12 @@ export interface AuditMission {
   passiveRecon?: PassiveReconResult;
   scans: ScanExecution[];
   rawImportedFindings: RawScanFinding[];
+  remediations?: Record<string, FindingRemediationRecord>;
+  owaspControls?: Record<string, OwaspControlRecord>;
+  readinessChecklist?: Partial<Record<ReadinessChecklistKey, ReadinessChecklistItem>>;
   aiInterpretation?: AiInterpretation;
+  aiInterpretationHistory?: AiInterpretationSnapshot[];
+  aiChatHistory?: AiChatMessage[];
 }
 
 export interface AuditLogEntry {
