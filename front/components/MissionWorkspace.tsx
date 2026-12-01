@@ -839,6 +839,29 @@ export function MissionWorkspace({
               Dernière décision par {mission.authorizationReview.reviewerName} : {mission.authorizationReview.reviewNote}
             </p>
           )}
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditTargetUrl(mission.targetUrl);
+                setEditAuthorizedDomains(mission.authorizedDomains.join('\n'));
+                setEditExclusions(mission.exclusions.join('\n'));
+                setEditAuthorizationRef(mission.authorizationRef);
+                setEditAuthorizationStartDate(mission.authorizationStartDate ?? '');
+                setEditAuthorizationEndDate(mission.authorizationEndDate ?? '');
+                setEditAuthorizationRigor(mission.authorizationRigor);
+                setEditProofText('');
+                setEditProofAttachment(null);
+                setEditAttested(false);
+                setEditConfirmation('');
+                setBlockedEditOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-amber-700 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-600 cursor-pointer"
+            >
+              <ShieldCheck className="h-4 w-4" />
+              Remplacer la preuve et demander un nouvel examen
+            </button>
+          )}
           {userRole === 'admin' && reviewStatus === 'pending' && (
             <div className="space-y-3 rounded-lg border border-amber-500/30 bg-[#0e1420] p-4">
               <div className="flex flex-wrap items-center gap-2">

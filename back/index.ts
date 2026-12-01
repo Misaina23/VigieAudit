@@ -677,10 +677,11 @@ async function startServer() {
       if (
         mission.status !== 'bloquee' &&
         mission.status !== 'autorisation_refusee' &&
+        mission.authorizationReview?.status !== 'pending' &&
         isAuthorizationWindowActive(mission.authorizationStartDate, mission.authorizationEndDate) &&
         mission.scopeValidation.valid
       ) {
-        res.status(409).json({ error: 'Cette action est réservée aux missions bloquées, refusées ou dont la période autorisée est inactive.' });
+        res.status(409).json({ error: 'Cette action est réservée aux missions en attente, bloquées, refusées ou dont la période autorisée est inactive.' });
         return;
       }
 
