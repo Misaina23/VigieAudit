@@ -1,0 +1,237 @@
+export type UserRole = 'admin' | 'consultant' | 'client_readonly';
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  organization: string;
+}
+
+export interface UserSession {
+  token: string;
+  user: UserProfile;
+}
+
+export type AuthorizationRigor =
+  | 'signed_document'
+  | 'owner_email'
+  | 'honor_attestation';
+
+export type MissionStatus =
+  | 'planifiee'
+  | 'en_attente_validation'
+  | 'en_cours'
+  | 'terminee'
+  | 'bloquee'
+  | 'autorisation_refusee'
+  | 'autorisation_inactive';
+
+export interface AuthorizationReview {
+  status: 'pending' | 'approved' | 'rejected';
+  proofViewedBy?: string;
+  proofViewedAt?: string;
+  reviewerId?: string;
+  reviewerName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export type ScanProfileId =
+  | 'passive_deep'
+  | 'active_light'
+  | 'active_full';
+
+export type AuditFindingSeverity =
+  | 'Critique'
+  | 'Élevé'
+  | 'Moyen'
+  | 'Faible'
+  | 'Informatif';
+
+export interface ScanProfileDefinition {
+  id: ScanProfileId;
+  label: string;
+  tools: string[];
+  riskLevel: 'Nul' | 'Faible' | 'Modéré';
+  estimatedDuration: string;
+  requiresConfirmation: boolean;
+  defaultRateLimitRps: number;
+  maxRateLimitRps: number;
+  description: string;
+}
+
+export interface SecurityHeaderAssessment {
+  present: boolean;
+  value?: string;
+  assessment: 'ok' | 'warning' | 'missing';
+}
+
+export interface PassiveReconResult {
+  executedAt: string;
+  targetHost: string;
+  resolvedIps: string[];
+  dnsRecords: {
+    A: string[];
+    AAAA: string[];
+    MX: string[];
+    TXT: string[];
+    NS: string[];
+    CNAME: string[];
+  };
+  tls: {
+    valid: boolean;
+    protocol?: string;
+    cipher?: string;
+    subjectCN?: string;
+    issuerOrg?: string;
+    validFrom?: string;
+    validTo?: string;
+    daysRemaining?: number;
+    subjectAltNames?: string[];
+    error?: string;
+  };
+  http: {
+    statusCode?: number;
+    finalUrl?: string;
+    serverHeader?: string;
+    optionsStatusCode?: number;
+    advertisedMethods?: string[];
+    optionsError?: string;
+    securityHeaders: Record<string, SecurityHeaderAssessment>;
+    cookiesSummary: Array<{
+      name: string;
+      httpOnly: boolean;
+      secure: boolean;
+      sameSite?: string;
+    }>;
+    detectedTechnologies: Array<{
+      name: string;
+      category: string;
+      evidence: string;
+    }>;
+    error?: string;
+  };
+}
+
+export interface RawScanFinding {
+  id: string;
+  sourceTool: 'passive_recon' | 'safe_checks' | 'nmap' | 'owasp_zap' | 'nikto' | 'testssl';
+  title: string;
+  category: string;
+  rawSeverity: string;
+  portOrPath: string;
+  evidence: string;
+  cveOrCwe?: string;
+  confidence?: string;
+  sourceRecommendation?: string;
+  references?: string[];
+  affectedLocations?: string[];
+}
+
+export interface ScanExecution {
+  id: string;
+  profileId: ScanProfileId;
+  profileLabel: string;
+  status: 'running' | 'completed' | 'aborted' | 'blocked';
+  startedAt: string;
+  finishedAt?: string;
+  confirmedBy: string;
+  confirmationTimestamp: string;
+  rateLimitRps: number;
+  progress: number;
+  currentStep: string;
+  containerSandboxId: string;
+  toolAvailability: {
+    nmap: boolean;
+    owaspZap: boolean;
+    nikto: boolean;
+    testssl: boolean;
+  };
+  findings: RawScanFinding[];
+  rawOutputSummary: string;
+}
+
+export interface AiInterpretedFinding {
+  findingId: string;
+  title: string;
+  riskType?: 'Injection' | 'Authentification' | 'Controle_acces' | 'Fuite_information' | 'Mauvaise_configuration' | 'Chiffrement' | 'Autre';
+  severity: AuditFindingSeverity;
+  cvssEstimate: number;
+  justification: string;
+  plainLanguageImpact: string;
+  isLikelyFalsePositive: boolean;
+  falsePositiveReason?: string;
+  defensiveRemediation: string;
+  configurationExample?: string;
+}
+
+export interface AiInterpretation {
+  generatedAt: string;
+  modelUsed: string;
+  executiveSummary: string;
+  overallRiskLevel: AuditFindingSeverity;
+  keyPriorities: string[];
+  verificationPlan?: string[];
+  findings: AiInterpretedFinding[];
+  complianceNote: string;
+}
+
+export interface ScopeValidationResult {
+  valid: boolean;
+  matchedRule?: string;
+  reason: string;
+  resolvedIps: string[];
+  checkedAt: string;
+}
+
+export interface AuditMission {
+  id: string;
+  refMission: string;
+  createdByUserId?: string;
+  clientOrganization?: string;
+  clientName: string;
+  consultantName: string;
+  targetUrl: string;
+  targetHostname: string;
+  authorizedDomains: string[];
+  exclusions: string[];
+  authorizationRigor: AuthorizationRigor;
+  authorizationRef: string;
+  authorizationStartDate?: string;
+  authorizationEndDate?: string;
+  proofSummary: string;
+  proofEncryptedFingerprint: string;
+  authorizationReview?: AuthorizationReview;
+  scopeValidation: ScopeValidationResult;
+  status: MissionStatus;
+  createdAt: string;
+  updatedAt: string;
+  passiveRecon?: PassiveReconResult;
+  scans: ScanExecution[];
+  rawImportedFindings: RawScanFinding[];
+  aiInterpretation?: AiInterpretation;
+}
+
+export interface AuditLogEntry {
+  seq: number;
+  id: string;
+  timestamp: string;
+  actorName: string;
+  actorRole: UserRole;
+  action: string;
+  missionId?: string;
+  target: string;
+  authorizationRef?: string;
+  details: string;
+  prevHash: string;
+  hash: string;
+}
+
+export interface AuditChainVerification {
+  valid: boolean;
+  totalEntries: number;
+  brokenAtSeq?: number;
+  latestHash: string;
+  verifiedAt: string;
+}

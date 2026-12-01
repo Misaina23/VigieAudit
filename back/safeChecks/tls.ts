@@ -1,7 +1,7 @@
 import tls from 'node:tls';
-import type { RawScanFinding } from '../../shared/types/audit.ts';
-import type { SafeCheckContext, SafeCheckModule } from './types.ts';
-import { buildFinding } from './types.ts';
+import type { RawScanFinding } from '@shared/types/audit';
+import type { SafeCheckContext, SafeCheckModule } from './types';
+import { buildFinding } from './types';
 
 const WEAK_PROTOCOLS = ['TLSv1', 'TLSv1.1'];
 const WEAK_CIPHER_KEYWORDS = ['RC4', 'DES', '3DES', 'MD5', 'SHA1', 'EXPORT', 'NULL', 'anon'];

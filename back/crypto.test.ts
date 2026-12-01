@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AuditLogEntry, UserProfile } from '../shared/types/audit.ts';
+import type { AuditLogEntry, UserProfile } from '@shared/types/audit';
 import {
   computeAuditHash,
   decryptProof,
@@ -30,6 +30,21 @@ test('decryptProof rejects a modified authorization proof', () => {
   encryptedBytes[0] = encryptedBytes[0]! ^ 1;
   parts[2] = encryptedBytes.toString('hex');
   assert.throws(() => decryptProof(parts.join(':')));
+});
+
+test('decryptProof explains when the configured key cannot authenticate a proof', () => {
+  const encrypted = encryptProof('Autorisation réelle de test.');
+  const configuredKey = process.env.AUDIT_ENCRYPTION_KEY;
+
+  try {
+    process.env.AUDIT_ENCRYPTION_KEY = 'different-test-encryption-key-with-32-chars';
+    assert.throws(
+      () => decryptProof(encrypted.encryptedBlob),
+      /AUDIT_ENCRYPTION_KEY ne correspond pas à celle utilisée lors du chiffrement/,
+    );
+  } finally {
+    if (configuredKey) process.env.AUDIT_ENCRYPTION_KEY = configuredKey;
+  }
 });
 
 test('proof encryption fails closed without a persistent encryption key', () => {

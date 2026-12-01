@@ -1,4 +1,4 @@
-import type { RawScanFinding } from '../shared/types/audit.ts';
+import type { RawScanFinding } from '@shared/types/audit';
 
 const MAX_IMPORTED_FINDINGS = 500;
 const MAX_FIELD_LENGTH = 4_000;

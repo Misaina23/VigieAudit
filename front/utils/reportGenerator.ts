@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
-import type { AuditMission } from '../../shared/types/audit';
-import { includeSafetyBoundaries } from '../../shared/safetyPolicy';
+import type { AuditMission } from '@shared/types/audit';
+import { includeSafetyBoundaries } from '@shared/safetyPolicy';
 
 function escapeHtml(value: string): string {
   return value

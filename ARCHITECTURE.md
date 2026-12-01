@@ -15,12 +15,12 @@ API Express autonome (back/)
     ├── interprétation et génération des données de rapport
     └── stockage et journal d'audit
 
-Contrats TypeScript partagés : shared/types/
+Chaque application contient les contrats TypeScript et utilitaires nécessaires dans son propre dossier `shared/`.
 ```
 
 - `front/` contient l'interface et les clients HTTP, sans importer de modules Node du backend.
 - `back/` contient l'application API et ses services. Elle ne sert ni les fichiers Vite ni le build frontend.
-- `shared/types/` contient les contrats de données utilisés des deux côtés, sans dépendance d'exécution.
+- `front/shared/` et `back/shared/` contiennent chacun une copie locale des contrats et utilitaires communs, afin que les deux applications puissent être déployées séparément.
 - `VITE_API_BASE_URL` permet de viser une API sur une autre origine. En production, la configuration recommandée est un reverse proxy HTTPS qui sert le frontend et relaie `/api/*` vers l'API.
 
 ## Développement local
@@ -28,8 +28,8 @@ Contrats TypeScript partagés : shared/types/
 Lancer chaque processus dans son propre terminal :
 
 ```sh
-npm run dev:api
-npm run dev
+npm run dev:back
+npm run dev:front
 ```
 
 Le frontend écoute sur `http://127.0.0.1:5173` et l'API sur `http://127.0.0.1:3000`. Vite relaie `/api/*` vers l'API. `API_PORT`, `API_HOST` et `API_PROXY_TARGET` peuvent adapter ces adresses. L'API est liée à `127.0.0.1` par défaut; ne l'exposer au réseau qu'au travers d'un déploiement configuré et protégé.
@@ -38,7 +38,7 @@ Pour un déploiement sur des origines distinctes, définir `VITE_API_BASE_URL` a
 
 ## Construction et limites actuelles
 
-`npm run build` ne construit que le frontend. Le backend se lance séparément avec `npm start`; il ne sert pas le dossier `dist/`.
+`npm run build` construit le frontend dans `front/dist/`. Le backend se lance séparément avec `npm start`; il ne sert pas le build frontend. Ses données persistantes sont stockées dans `back/.audit-data/`. Chaque application dispose de son propre manifeste et de ses dépendances. Pour installer celles du backend sans les remonter à la racine du workspace, utiliser `npm install --prefix back --workspaces=false`; elles sont placées dans `back/node_modules/`.
 
 L'authentification réelle n'est pas encore configurée : les routes de profils et de session refusent l'accès dans tous les environnements jusqu'à l'intégration d'un fournisseur d'identité. Le stockage JSON local n'est pas adapté à une production multi-utilisateur. Les missions sont limitées côté API à leur consultant créateur ou à l'organisation cliente associée; les journaux d'audit sont réservés aux administrateurs.
 

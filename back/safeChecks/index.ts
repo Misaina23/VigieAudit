@@ -1,8 +1,8 @@
-import type { RawScanFinding, ScanProfileId } from '../../shared/types/audit.ts';
-import type { SafeCheckContext, SafeCheckModule } from './types.ts';
-import { httpChecksModule } from './httpHeaders.ts';
-import { tlsChecksModule } from './tls.ts';
-import { dnsChecksModule } from './dns.ts';
+import type { RawScanFinding, ScanProfileId } from '@shared/types/audit';
+import type { SafeCheckContext, SafeCheckModule } from './types';
+import { httpChecksModule } from './httpHeaders';
+import { tlsChecksModule } from './tls';
+import { dnsChecksModule } from './dns';
 
 const MODULES: SafeCheckModule[] = [dnsChecksModule, tlsChecksModule, httpChecksModule];
 

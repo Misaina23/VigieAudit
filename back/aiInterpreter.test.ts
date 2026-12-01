@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildComplianceNote } from './aiInterpreter.ts';
-import { SAFETY_BOUNDARIES } from '../shared/safetyPolicy.ts';
+import { SAFETY_BOUNDARIES } from '@shared/safetyPolicy';
 
 test('final compliance note always states the prohibited activities', () => {
   const note = buildComplianceNote('Analyse limitée au périmètre convenu.', 'example.org', 0);

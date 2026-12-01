@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw, ShieldAlert } from 'lucide-react';
-import type { AuditChainVerification, AuditLogEntry } from '../../shared/types/audit';
+import type { AuditChainVerification, AuditLogEntry } from '@shared/types/audit';
 import { apiFetch } from '../lib/api';
 import { Pagination } from './Pagination';
 

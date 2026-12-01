@@ -1,8 +1,8 @@
 import http from 'node:http';
 import https from 'node:https';
-import type { RawScanFinding } from '../../shared/types/audit.ts';
-import type { SafeCheckContext, SafeCheckModule } from './types.ts';
-import { buildFinding } from './types.ts';
+import type { RawScanFinding } from '@shared/types/audit';
+import type { SafeCheckContext, SafeCheckModule } from './types';
+import { buildFinding } from './types';
 
 const SECURITY_HEADERS = [
   'strict-transport-security',

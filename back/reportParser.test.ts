@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { RawScanFinding } from '../shared/types/audit.ts';
+import type { RawScanFinding } from '@shared/types/audit';
 import { mergeImportedFindings, parseRawToolOutput } from './reportParser.ts';
 
 test('OWASP ZAP import preserves evidence, scanner metadata and affected locations', () => {

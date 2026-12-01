@@ -1,8 +1,8 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import type { RawScanFinding } from '../../shared/types/audit.ts';
-import type { SafeCheckContext, SafeCheckModule } from './types.ts';
-import { buildFinding } from './types.ts';
+import type { RawScanFinding } from '@shared/types/audit';
+import type { SafeCheckContext, SafeCheckModule } from './types';
+import { buildFinding } from './types';
 
 function isPrivateOrReservedIpv4(ip: string): boolean {
   const parts = ip.split('.').map((p) => Number.parseInt(p, 10));

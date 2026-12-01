@@ -1,4 +1,4 @@
-import type { RawScanFinding } from '../../shared/types/audit.ts';
+import type { RawScanFinding } from '@shared/types/audit';
 
 export interface SafeCheckContext {
   targetUrl: string;

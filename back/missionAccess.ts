@@ -1,4 +1,4 @@
-import type { UserProfile } from '../shared/types/audit.ts';
+import type { UserProfile } from '@shared/types/audit';
 
 export function canAccessMission(
   mission: { createdByUserId?: string; clientOrganization?: string },

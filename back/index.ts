@@ -10,13 +10,13 @@ import type {
   ScanProfileId,
   UserProfile,
   UserRole,
-} from '../shared/types/audit.ts';
+} from '@shared/types/audit';
 import {
   isAuthorizationWindowActive,
   isAuthorizationWindowExpired,
   isAuthorizationWindowUpcoming,
   validateAuthorizationWindow,
-} from '../shared/authorizationWindow.ts';
+} from '@shared/authorizationWindow';
 import {
   assertSecuritySecretsConfigured,
   decryptProof,
@@ -24,6 +24,7 @@ import {
   verifySessionToken,
 } from './crypto.ts';
 import { validateTargetScope } from './scopeValidator.ts';
+import { getAuthProfiles, createAuthSession } from './auth.ts';
 import { runSafeChecks, SAFE_CHECK_PROFILES } from './safeChecks/index.ts';
 import { runPassiveRecon } from './passiveRecon.ts';
 import { mergeImportedFindings, parseRawToolOutput } from './reportParser.ts';
@@ -159,11 +160,23 @@ async function startServer() {
 
   // 1. Auth & Workspace Roles
   app.get('/api/auth/profiles', (_req, res) => {
-    res.status(503).json({ error: 'Authentification réelle non configurée ; accès refusé.' });
+    res.json({ profiles: getAuthProfiles() });
   });
 
-  app.post('/api/auth/session', (_req, res) => {
-    res.status(503).json({ error: 'Authentification réelle non configurée ; aucune session créée.' });
+  app.post('/api/auth/session', (req, res) => {
+    try {
+      const body = req.body as { userId?: string };
+      if (!body.userId) {
+        res.status(400).json({ error: 'Identifiant utilisateur requis.' });
+        return;
+      }
+      const session = createAuthSession(body.userId);
+      res.json(session);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Impossible d’ouvrir une session.',
+      });
+    }
   });
 
   // 2. Scan Profiles & Tool Availability

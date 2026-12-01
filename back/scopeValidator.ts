@@ -1,6 +1,6 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import type { ScopeValidationResult } from '../shared/types/audit.ts';
+import type { ScopeValidationResult } from '@shared/types/audit';
 
 function isPrivateOrReservedIpv4(ip: string): boolean {
   const parts = ip.split('.').map((p) => Number.parseInt(p, 10));

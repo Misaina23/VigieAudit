@@ -1,17 +1,18 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
   AuditChainVerification,
   AuditLogEntry,
   AuditMission,
   UserProfile,
   UserRole,
-} from '../shared/types/audit.ts';
+} from '@shared/types/audit';
 import { computeAuditHash, verifyAuditChain } from './crypto.ts';
 import { canAccessMission } from './missionAccess.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), '.audit-data');
+const DATA_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.audit-data');
 const STORE_FILE = path.join(DATA_DIR, 'store.json');
 
 interface PersistedStore {

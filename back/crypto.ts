@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AuditChainVerification, AuditLogEntry, UserProfile } from '../shared/types/audit.ts';
+import type { AuditChainVerification, AuditLogEntry, UserProfile } from '@shared/types/audit';
 
 function getEncryptionKey(): Buffer {
   const configuredKey = process.env.AUDIT_ENCRYPTION_KEY?.trim();
@@ -67,16 +67,25 @@ export function decryptProof(encryptedBlob: string): string {
     throw new Error('Preuve chiffrée invalide.');
   }
 
-  const decipher = crypto.createDecipheriv(
-    'aes-256-gcm',
-    getEncryptionKey(),
-    Buffer.from(ivHex, 'hex'),
-  );
-  decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
-  return Buffer.concat([
-    decipher.update(Buffer.from(encryptedHex, 'hex')),
-    decipher.final(),
-  ]).toString('utf8');
+  try {
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getEncryptionKey(),
+      Buffer.from(ivHex, 'hex'),
+    );
+    decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
+    return Buffer.concat([
+      decipher.update(Buffer.from(encryptedHex, 'hex')),
+      decipher.final(),
+    ]).toString('utf8');
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Unsupported state or unable to authenticate data') {
+      throw new Error(
+        'La preuve ne peut pas être authentifiée. La clé AUDIT_ENCRYPTION_KEY ne correspond pas à celle utilisée lors du chiffrement, ou la preuve a été altérée.',
+      );
+    }
+    throw error;
+  }
 }
 
 export function signSessionToken(user: UserProfile): string {

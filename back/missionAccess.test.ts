@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { UserProfile } from '../shared/types/audit.ts';
+import type { UserProfile } from '@shared/types/audit';
 import { canAccessMission } from './missionAccess.ts';
 
 const admin: UserProfile = {

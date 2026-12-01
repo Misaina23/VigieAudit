@@ -20,9 +20,9 @@ import type {
   ScanProfileDefinition,
   ScanProfileId,
   UserRole,
-} from '../../shared/types/audit';
-import { includeSafetyBoundaries } from '../../shared/safetyPolicy';
-import { isAuthorizationWindowActive } from '../../shared/authorizationWindow';
+} from '@shared/types/audit';
+import { includeSafetyBoundaries } from '@shared/safetyPolicy';
+import { isAuthorizationWindowActive } from '@shared/authorizationWindow';
 import {
   exportMissionJsonArchive,
   exportMissionPdf,

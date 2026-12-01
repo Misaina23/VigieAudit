@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { ArrowLeft, FileText, Lock, ShieldCheck, Upload } from 'lucide-react';
-import type { AuditMission, AuthorizationRigor } from '../../shared/types/audit';
+import type { AuditMission, AuthorizationRigor } from '@shared/types/audit';
 import { apiFetch } from '../lib/api';
 
 interface MissionCreationViewProps {

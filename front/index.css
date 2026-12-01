@@ -9,8 +9,12 @@
 @layer base {
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: #f5f1e8;
+    color: #252921;
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -19,6 +23,16 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  ::selection {
+    background: #e8c8ad;
+    color: #34291f;
+  }
+
+  :focus-visible {
+    outline: 2px solid #bd7953;
+    outline-offset: 3px;
   }
 }
 

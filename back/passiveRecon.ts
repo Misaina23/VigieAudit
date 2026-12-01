@@ -8,8 +8,8 @@ import type {
   PassiveReconResult,
   RawScanFinding,
   SecurityHeaderAssessment,
-} from '../shared/types/audit.ts';
-import { validateTargetScope } from './scopeValidator.ts';
+} from '@shared/types/audit';
+import { validateTargetScope } from './scopeValidator';
 
 const SECURITY_HEADERS_TO_CHECK = [
   'strict-transport-security',

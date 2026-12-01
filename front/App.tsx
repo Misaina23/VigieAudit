@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   FileCheck2,
   FolderKanban,
   Menu,
   Plus,
   Scale,
+  Shield,
   ScrollText,
   X,
 } from 'lucide-react';
-import type { AuditMission, UserProfile, UserSession } from '../shared/types/audit';
+import type { AuditMission, UserProfile, UserSession } from '@shared/types/audit';
 import { apiFetch } from './lib/api';
 import { MissionsDashboard } from './components/MissionsDashboard';
 import { MissionCreationView } from './components/MissionCreationView';
@@ -138,42 +140,46 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex bg-[#f5f1e8] text-[#252921]">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/55 backdrop-blur-sm lg:hidden"
         />
       )}
 
-      {/* Left Sidebar (256px) */}
+      {/* Application navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-[272px] flex-col justify-between overflow-y-auto border-r border-white/10 bg-[#202a23] text-slate-300 shadow-2xl shadow-slate-950/10 transition-transform duration-200 lg:fixed lg:translate-x-0 lg:shadow-none ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          {/* Single-line Wordmark */}
-          <div className="h-14 px-5 border-b border-slate-200 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => navigate('missions')}
-              className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              VigieAudit
+          <div className="flex h-[76px] items-center justify-between border-b border-white/10 px-6">
+            <button type="button" onClick={() => navigate('missions')} className="group flex items-center gap-3 text-left">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#d18a61] text-[#241e19] shadow-lg shadow-black/20 transition-transform group-hover:scale-105">
+                <Shield className="h-5 w-5" strokeWidth={2.5} />
+              </span>
+              <span>
+                <span className="block font-display text-[17px] font-bold tracking-tight text-white">VigieAudit</span>
+                <span className="mt-0.5 block text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">Security workspace</span>
+              </span>
             </button>
             <button
               type="button"
               aria-label="Fermer le menu"
               onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+              className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <nav aria-label="Navigation principale" className="p-3 space-y-1">
+          <div className="px-6 pb-2 pt-8 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">
+            Espace de travail
+          </div>
+          <nav aria-label="Navigation principale" className="space-y-1.5 px-3">
             {navItems
               .filter((item) => !(item.hideForClient && session?.user.role === 'client_readonly'))
               .map((item) => {
@@ -185,30 +191,39 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => navigate(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`group relative flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-[13px] font-semibold transition-colors whitespace-nowrap ${
                       active
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        ? 'bg-[#d18a61]/15 text-[#f1c7a6] shadow-inner shadow-white/5 before:absolute before:inset-y-2.5 before:left-0 before:w-0.5 before:rounded-full before:bg-[#d18a61]'
+                        : 'text-slate-400 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
+                    <Icon className={`h-[18px] w-[18px] shrink-0 ${active ? 'text-[#e6a77f]' : 'text-slate-500 group-hover:text-slate-300'}`} />
                     <span>{item.label}</span>
                   </button>
                 );
               })}
           </nav>
+          <div className="mx-5 mt-8 rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.07] to-white/[0.02] p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+              <Activity className="h-4 w-4 text-[#a9b88c]" />
+              Audit encadré
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+              Les vérifications restent limitées aux autorisations et portées déclarées.
+            </p>
+          </div>
         </div>
 
         {/* Demo role switcher; production authentication is not configured. */}
-        <div className="p-4 border-t border-slate-200 space-y-2">
-          <label htmlFor="roleSwitcher" className="block text-xs font-medium text-slate-500">
+        <div className="space-y-3 border-t border-white/10 p-4">
+          <label htmlFor="roleSwitcher" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">
             Profil de démonstration (développement)
           </label>
           <select
             id="roleSwitcher"
             value={session?.user.id ?? ''}
             onChange={(e) => void handleSwitchProfile(e.target.value)}
-            className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-sky-600"
+            className="w-full rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2.5 text-xs font-medium text-slate-100 outline-none transition-colors focus:border-[#d18a61] focus:ring-2 focus:ring-[#d18a61]/20"
           >
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
@@ -217,26 +232,27 @@ export default function App() {
             ))}
           </select>
           {session && (
-            <div className="text-xs text-slate-500 truncate">{session.user.organization}</div>
+            <div className="truncate px-1 text-[11px] text-slate-500">{session.user.organization}</div>
           )}
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex min-w-0 flex-1 flex-col lg:ml-[272px]">
         {/* Top Bar Contract: Breadcrumb on left, max 1 primary CTA on right */}
-        <header className="h-14 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="sticky top-0 z-30 flex h-[68px] items-center justify-between gap-4 border-b border-[#e6dfd3] bg-[#fbfaf7]/95 px-4 shadow-[0_1px_3px_rgba(37,41,33,0.04)] backdrop-blur-xl sm:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               aria-label="Ouvrir le menu"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              className="rounded-lg p-2 text-slate-600 transition-colors hover:bg-[#eee8dc] hover:text-slate-900 lg:hidden"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-xs font-medium text-slate-500 truncate">
-              {breadcrumbText}
+            <div className="min-w-0">
+              <div className="truncate text-[11px] font-medium text-slate-400">VigieAudit <span className="px-1 text-slate-300">/</span> Workspace</div>
+              <div className="truncate text-sm font-semibold text-slate-700">{breadcrumbText}</div>
             </div>
           </div>
 
@@ -245,7 +261,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigate('new_mission')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl bg-[#343c31] px-4 py-2.5 text-xs font-semibold text-[#fffdf8] shadow-lg shadow-[#343c31]/10 transition-all hover:-translate-y-0.5 hover:bg-[#252d24] hover:shadow-[#343c31]/15"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Nouvelle mission</span>
@@ -255,7 +271,7 @@ export default function App() {
         </header>
 
         {/* Viewport */}
-        <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-7 lg:p-9">
           {!session ? (
             <div
               role={sessionError ? 'alert' : undefined}

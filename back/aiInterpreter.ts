@@ -5,8 +5,8 @@ import type {
   AuditFindingSeverity,
   AuditMission,
   RawScanFinding,
-} from '../shared/types/audit.ts';
-import { includeSafetyBoundaries } from '../shared/safetyPolicy.ts';
+} from '@shared/types/audit';
+import { includeSafetyBoundaries } from '@shared/safetyPolicy';
 
 const SEVERITIES: AuditFindingSeverity[] = ['Critique', 'Élevé', 'Moyen', 'Faible', 'Informatif'];
 const RISK_TYPES: NonNullable<AiInterpretedFinding['riskType']>[] = [
